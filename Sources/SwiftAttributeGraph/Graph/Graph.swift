@@ -75,16 +75,19 @@ public final class Graph {
     /// The page a new node lands in. Native places a node of 28 bytes plus its body (a body of more than 128 bytes is kept apart and the node holds a
     /// pointer of 8) in the pages of its subgraph, aligned to the body, and a rule gets room for its value when it first runs (oracle `ver25`: the
     /// capacity of a page goes from 17 nodes with no body to 3 with a body of 128 bytes; decompiled `Graph::add_attribute`).
-    func pageOfNewNode(_ box: NodeBox, in subgraph: UInt32) -> UInt32 {
+    /// The identifier native AttributeGraph would give the attribute: where its node sits in the page table of the graph (`ver35`, `ver36`).
+    func nativeOffset(of attribute: AnyAttribute) -> UInt32 { table.nativeOffsets[Int(attribute.id.index)] }
+
+    func pageOfNewNode(_ box: NodeBox, in subgraph: UInt32) -> (page: UInt32, offset: UInt32) {
         let (size, alignment) = box.layoutOfBody
         let mask = max(alignment, 1) - 1
-        let page = subgraphs.allocateInZone(of: subgraph, size: ((28 + mask) & ~mask) + size, alignment: alignment)
+        let node = subgraphs.allocateInZoneNative(of: subgraph, size: ((28 + mask) & ~mask) + size, alignment: alignment)
         if box.allocatesValueAtCreation {
             // An input: its value follows the node, aligned to the value; it may start another page (oracle `ver25`, inputs of 24, 32 and 64 bytes).
             let value = box.layoutOfValue
             _ = subgraphs.allocateInZone(of: subgraph, size: value.size, alignment: value.alignment)
         }
-        return page
+        return node
     }
 
     /// Runs `body` with `context` as the running stateful rule's context, restoring the previous one afterwards.
@@ -736,8 +739,9 @@ public final class Graph {
                      "attempting to create attribute with no subgraph")
         precondition(subgraphs.isLive(currentSubgraph), "the current subgraph was invalidated")
         precondition(!subgraphs.isFalling(index: currentSubgraph.index), "the current subgraph is being invalidated")
-        let id = table.allocate(owner: currentSubgraph.index, box: box, state: state, version: 1)
-        table.pages[Int(id.index)] = pageOfNewNode(box, in: currentSubgraph.index)
+        let placed = pageOfNewNode(box, in: currentSubgraph.index)
+        let id = table.allocate(owner: currentSubgraph.index, box: box, state: state, version: 1, nativeOffset: placed.offset)
+        table.pages[Int(id.index)] = placed.page
         createdNodeCount &+= 1
         subgraphs.add(member: id.index, to: currentSubgraph)
         return id

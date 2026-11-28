@@ -40,6 +40,17 @@ struct SubgraphTable {
     /// allocates the nodes of a subgraph from pages of 512 bytes whose first 24 are a header; `forEach` visits the newest page first.
     private var zoneOffset: [Int32] = []
     private var zonePages: [Int32] = []
+    /// The number, in the page table of the graph, of the page a subgraph is filling now (0 when it holds none), of the first page it took, and of
+    /// the others it took after that (rare, so kept apart).
+    private var zoneCurrentTablePage: [UInt32] = []
+    private var zoneFirstTablePage: [UInt32] = []
+    private var zoneMoreTablePages: [Int: [UInt32]] = [:]
+    /// Native keeps the memory of every graph in one table of pages of 512 bytes. A subgraph takes a page when its next allocation does not fit
+    /// in the one it has, and gives all its pages back when it is freed; a page that was given back is taken again before any new one, the
+    /// lowest first, whatever the order they were freed in (`ver36`). Page 0 is not used: the first node of a graph sits at 512 + 24 = 536.
+    /// The engine keeps one such table per graph, so what another graph does cannot change an identifier.
+    private var nextTablePage: UInt32 = 1
+    private var freeTablePages: [UInt32] = []   // a binary min-heap
     private var visitedEpoch: [UInt32] = []
     private var currentEpoch: UInt32 = 0
     private var freeList: [UInt32] = []
@@ -74,6 +85,8 @@ struct SubgraphTable {
             flagSummary.append(0)
             zoneOffset.append(0)
             zonePages.append(0)
+            zoneCurrentTablePage.append(0)
+            zoneFirstTablePage.append(0)
             visitedEpoch.append(0)
             index = UInt32(generations.count - 1)
         }
@@ -201,16 +214,71 @@ struct SubgraphTable {
 
     /// Reserves `size` bytes with the given alignment in the pages of subgraph `index` and returns the number of the page they landed in.
     mutating func allocateInZone(of index: UInt32, size: Int, alignment: Int) -> UInt32 {
+        allocateInZoneNative(of: index, size: size, alignment: alignment).page
+    }
+
+    /// The same, and also the offset of the reservation in the page table of the graph: the number of its page times 512 plus its position in the
+    /// page, which is what native AttributeGraph calls the identifier of an attribute.
+    mutating func allocateInZoneNative(of index: UInt32, size: Int, alignment: Int) -> (page: UInt32, offset: UInt32) {
         let i = Int(index)
         let align = Int32(max(alignment, 4))
         let bytes = Int32(size)
         var start = (zoneOffset[i] + align - 1) & ~(align - 1)
         if zonePages[i] == 0 || start + bytes > 512 {
             zonePages[i] += 1
+            let page = takeTablePage()
+            if zoneFirstTablePage[i] == 0 { zoneFirstTablePage[i] = page } else { zoneMoreTablePages[i, default: []].append(page) }
+            zoneCurrentTablePage[i] = page
             start = (24 + align - 1) & ~(align - 1)
         }
         zoneOffset[i] = start + bytes
-        return UInt32(zonePages[i] - 1)
+        return (UInt32(zonePages[i] - 1), zoneCurrentTablePage[i] &* 512 &+ UInt32(start))
+    }
+
+    /// The lowest page that was given back, or else a new one.
+    private mutating func takeTablePage() -> UInt32 {
+        if freeTablePages.isEmpty {
+            defer { nextTablePage += 1 }
+            return nextTablePage
+        }
+        let top = freeTablePages[0]
+        let last = freeTablePages.removeLast()
+        if !freeTablePages.isEmpty {
+            freeTablePages[0] = last
+            var i = 0
+            let n = freeTablePages.count
+            while true {
+                let l = 2 * i + 1, r = l + 1
+                var m = i
+                if l < n, freeTablePages[l] < freeTablePages[m] { m = l }
+                if r < n, freeTablePages[r] < freeTablePages[m] { m = r }
+                if m == i { break }
+                freeTablePages.swapAt(i, m)
+                i = m
+            }
+        }
+        return top
+    }
+
+    private mutating func giveBackTablePage(_ page: UInt32) {
+        freeTablePages.append(page)
+        var i = freeTablePages.count - 1
+        while i > 0 {
+            let parent = (i - 1) / 2
+            if freeTablePages[parent] <= freeTablePages[i] { break }
+            freeTablePages.swapAt(parent, i)
+            i = parent
+        }
+    }
+
+    /// Gives the pages of subgraph `index` back to the table.
+    private mutating func giveBackTablePages(of index: Int) {
+        if zoneFirstTablePage[index] != 0 {
+            giveBackTablePage(zoneFirstTablePage[index])
+            if let more = zoneMoreTablePages.removeValue(forKey: index) { for page in more { giveBackTablePage(page) } }
+        }
+        zoneFirstTablePage[index] = 0
+        zoneCurrentTablePage[index] = 0
     }
 
     /// Adds `flags` to the summary of `sgIndex` and of every ancestor.
@@ -387,6 +455,7 @@ struct SubgraphTable {
         flagSummary[i] = 0
         zoneOffset[i] = 0
         zonePages[i] = 0
+        giveBackTablePages(of: i)
         if generation & 0xFFFF != 0xFFFF {
             generations[i] = generation + 1
             freeList.append(index)

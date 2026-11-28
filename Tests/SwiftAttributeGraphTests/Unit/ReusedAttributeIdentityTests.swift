@@ -41,4 +41,27 @@ import Testing
         let again = graph.withCurrent(owner) { CachedRule(key: 1, input: new).cachedValueIfExists(owner: nil) }
         #expect(again == 14)
     }
+
+    @Test func aFreedAttributeDoesNotEqualANewOneThatLandsAtAnotherOffset() {
+        let graph = Graph(); let live = graph.makeSubgraph(); let doomed = graph.makeSubgraph()
+        let anchor = graph.withCurrent(live) { Attribute(value: 0) }
+        let old = graph.withCurrent(doomed) { Attribute(value: 1) }
+        doomed.invalidate()
+        let new = graph.withCurrent(live) { Attribute(value: 2) }
+        #expect(graph.nativeOffset(of: old.erased) == 1048)
+        #expect(graph.nativeOffset(of: new.erased) == 576)
+        #expect(old != new)
+        #expect(anchor != new)
+    }
+
+    @Test func aCachedRuleKeyedByAnAttributeIsNotFoundWithAnAttributeAtAnotherOffset() {
+        let graph = Graph(); let owner = graph.makeSubgraph(); let sources = graph.makeSubgraph(); let live = graph.makeSubgraph()
+        _ = graph.withCurrent(live) { Attribute(value: 0) }
+        let old = graph.withCurrent(sources) { Attribute(value: 14) }
+        _ = graph.withCurrent(owner) { CachedRule(key: 1, input: old).cachedValue(owner: nil) }
+        sources.invalidate()
+        let other = graph.withCurrent(live) { Attribute(value: -5) }
+        let found = graph.withCurrent(owner) { CachedRule(key: 1, input: other).cachedValueIfExists(owner: nil) }
+        #expect(found == nil)
+    }
 }

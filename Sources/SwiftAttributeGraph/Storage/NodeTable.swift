@@ -13,9 +13,16 @@ struct NodeTable {
     var outputs: [[UInt32]] = []
     /// The page of its subgraph each node sits in (see `SubgraphTable.allocateInZone`).
     var pages: [UInt32] = []
+    /// The identifier native would give the node: where it sits in the page table of the graph (see `SubgraphTable.allocateInZoneNative`).
+    var nativeOffsets: [UInt32] = []
     private(set) var owners: [UInt32] = []
     private(set) var boxes: [NodeBox?] = []
-    private var freeList: [UInt32] = []
+    /// The slots of freed nodes, by the native offset the node had. Native names an attribute by its offset in the page table, so a handle to a
+    /// freed attribute equals the next attribute that lands at that offset and no other: a new node takes the slot that was parked at its offset, and
+    /// otherwise a new slot. A slot is not given to a node at another offset.
+    /// Indexed by the native offset divided by 4 and holding the slot plus one (0 when none), so that looking for a slot costs no hashing.
+    private var parked: [UInt32] = []
+    private var parkedCount = 0
     private(set) var liveCount = 0
     /// Live and ever-created nodes that carry `NodeState.indirect`, which native `AGGraphGetCounter` leaves out of
     /// `nodes` and `createdNodes`.
@@ -26,16 +33,19 @@ struct NodeTable {
     var slotCount: Int { generations.count }
 
     /// Number of free slots waiting to be reused.
-    var freeListCount: Int { freeList.count }
+    var freeListCount: Int { parkedCount }
 
-    /// Reserves a slot (reusing a freed one if any) and stores the node in it.
-    mutating func allocate(owner: UInt32, box: NodeBox, state initialState: UInt16, version: UInt32) -> AttributeID {
+    /// Reserves a slot (the one parked at `nativeOffset` if any) and stores the node in it.
+    mutating func allocate(owner: UInt32, box: NodeBox, state initialState: UInt16, version: UInt32, nativeOffset: UInt32) -> AttributeID {
         liveCount += 1
         if initialState & NodeState.indirect != 0 {
             liveIndirectCount += 1
             createdIndirectCount += 1
         }
-        if let index = freeList.popLast() {
+        if parkedCount > 0, Int(nativeOffset >> 2) < parked.count, parked[Int(nativeOffset >> 2)] != 0 {
+            let index = parked[Int(nativeOffset >> 2)] - 1
+            parked[Int(nativeOffset >> 2)] = 0
+            parkedCount -= 1
             let i = Int(index)
             state[i] = initialState
             flags[i] = 0
@@ -43,6 +53,7 @@ struct NodeTable {
             owners[i] = owner
             boxes[i] = box
             pages[i] = 0
+            nativeOffsets[i] = nativeOffset
             return AttributeID(index: index, generation: generations[i])
         }
         generations.append(generationBase | 1)
@@ -54,6 +65,7 @@ struct NodeTable {
         owners.append(owner)
         boxes.append(box)
         pages.append(0)
+        nativeOffsets.append(nativeOffset)
         return AttributeID(index: UInt32(generations.count - 1), generation: generations[generations.count - 1])
     }
 
@@ -83,7 +95,10 @@ struct NodeTable {
         let generation = generations[i]
         if generation & 0xFFFF != 0xFFFF {
             generations[i] = generation + 1
-            freeList.append(index)
+            let key = Int(nativeOffsets[i] >> 2)
+            if key >= parked.count { parked.append(contentsOf: repeatElement(0, count: max(key + 1 - parked.count, parked.count))) }
+            if parked[key] == 0 { parkedCount += 1 }
+            parked[key] = index + 1
         } else {
             generations[i] = generation & 0xFFFF_0000       // counter 0 is never handed out: no ID matches the slot again
         }
