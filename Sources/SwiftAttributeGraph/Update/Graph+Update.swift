@@ -745,7 +745,11 @@ extension Graph {
         evaluatingNode = previousNode
 
         if !frames.isEmpty, frames[frames.count - 1].isCancelled {
-            table.state[n] = (table.state[n] & ~NodeState.evaluating) | NodeState.dirty | NodeState.pending | NodeState.hasValue
+            // Native `UpdateStack::update` leaves a cancelled node dirty and clears its pending bit, and keeps the `changed` bit of its input edges: the
+            // node runs again on the next read only when an input is still marked. A rule that read nothing has no edge to mark, so it keeps the value
+            // it returned and is not run again (`ver` scenarios of the `FUZZ_CANCEL` phase).
+            let pending = table.inputs[n].isEmpty ? 0 : NodeState.pending
+            table.state[n] = (table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | pending | NodeState.hasValue
             return
         }
 

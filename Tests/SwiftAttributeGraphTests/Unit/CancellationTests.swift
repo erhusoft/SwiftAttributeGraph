@@ -261,3 +261,42 @@ struct CooperativeCancellationTests {
         #expect(runs == 3)
     }
 }
+
+/// What the decompiled `UpdateStack::update` of native 15.8.3 does when the frame of the rule that ran is cancelled: it leaves the node dirty but clears
+/// its pending bit, and it keeps the `changed` bit of the input edges. The node runs again on the next read only if an input edge is still marked, so a rule
+/// that read nothing before cancelling is not run again (fuzzer `FUZZ_CANCEL`, seeds 9, 16, 28 and the 3,298 sequences that look like them).
+@Suite("CancellationOfARuleThatReadNothing")
+struct CancellationOfARuleThatReadNothingTests {
+    @Test func aCancelledRuleWithNoInputsKeepsItsValueAndIsNotRunAgain() {
+        let graph = Graph()
+        var runs = 0
+        var shouldCancel = true
+        let rule = graph.makeRule { () -> Int in
+            runs += 1
+            if shouldCancel { graph.cancelUpdate(); return -1 }
+            return 5
+        }
+        #expect(graph.value(of: rule) == -1)
+        #expect(rule.hasValue)
+        shouldCancel = false
+        #expect(graph.value(of: rule) == -1)
+        #expect(runs == 1)
+    }
+
+    @Test func aCancelledRuleThatReadAnInputIsRunAgainOnTheNextRead() {
+        let graph = Graph()
+        let source = graph.makeInput(1)
+        var runs = 0
+        var shouldCancel = true
+        let rule = graph.makeRule { () -> Int in
+            runs += 1
+            let v = source.value
+            if shouldCancel { graph.cancelUpdate(); return -1 }
+            return v + 10
+        }
+        #expect(graph.value(of: rule) == -1)
+        shouldCancel = false
+        #expect(graph.value(of: rule) == 11)
+        #expect(runs == 2)
+    }
+}
