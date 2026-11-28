@@ -29,7 +29,7 @@ Every row below carries one of these evidence levels:
 | Oracle scenarios (211) | **All 211 identical**; stable over 3 repeats, debug and release |
 | Differential fuzzer of the whole graph (subgraphs, attributes, rules, flags, invalidations, deferrals; 2 contexts) | **0 differences in 20,000 sequences of 40 operations** (debug and release); 1 in the next 50,000 (seed 76354); 1 in 5,000 sequences of 80 operations (seed 4863, an order of `forEach`); four defective older engines are detected in 32 to 46 % of the sequences. See the fuzzer notes below |
 | Engine unit tests | 844 tests, including performance and stack-depth tests |
-| Public declarations of the native Swift interface | **Compile audit:** 177 of 188 function and property references resolve against the engine. The other 11 are out of scope (see [Out of scope](#out-of-scope)) |
+| Public declarations of the native Swift interface | **Compile audit** (automated since 2026-11-28 by `tools/Scripts/audit_api.py` of the SDK, which writes `docs/AttributeGraph/AUDITORIA-API-CONTRA-INTERFACE.md`): 177 of 188 function and property references resolve against the engine (176 plainly, and `Attribute.validate`, which the script reports as a signature mismatch and which comes from how it assigns the native declaration to a type). The other 11 are out of scope (see [Out of scope](#out-of-scope)) |
 
 How the API count was made: a Swift file with one reference per function and property of the native Swift interface (with its argument labels) is
 compiled against the engine. An error saying the member does not exist is a gap; any other error (a generic parameter that cannot be inferred, an
