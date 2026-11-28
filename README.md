@@ -10,7 +10,7 @@ A high-performance, zero-recursion reactive attribute graph engine written in pu
 
 - **Native parity, measured and reported**: behavior is compared with Apple's `AttributeGraph.framework` (macOS 15.8.3, Apple Silicon) by running the same scenarios against both and diffing the output. The result, per area and with the known differences, is in **[COVERAGE.md](COVERAGE.md)**. The API surface follows the native Swift interface: `_AttributeBody`, `Rule`, `StatefulRule`, `RuleContext`, `ObservedAttribute`, `IndirectAttribute`, `OptionalAttribute`, `WeakAttribute`, `PointerOffset`, `withUnsafeTuple`, cached values, output values, the main-thread handler, and Swift runtime enum reflection (`forEachField`, `withUnsafePointerToEnumCase`).
 - **Zero-Recursion Guarantee**: All graph mounting, traversal, transitive invalidation, breadth-first search, and lifecycle reclamation are implemented iteratively using flat stacks and explicit queues. Verified with deep dependency chains of **$\ge 20,000$ to $100,000$ levels** with zero stack overflow risk.
-- **Ultra-Hot Read Path ($\sim 12\text{ ns}$)**: Calibrated in production release mode (`-c release`) to $\sim 11.8\text{ ns}$ per input read and $\sim 12.2\text{ ns}$ per warm rule read ($\sim 83\text{M}$ reads/sec per thread), matching native C++ memory access speeds.
+- **Hot Read Path ($\sim 10\text{ to }12\text{ ns}$ per read)**: measured in release mode (`-c release`), 10,000,000 warm input reads take 99 to 119 ms and 10,000,000 warm rule reads 102 to 107 ms (4 runs, Apple Silicon), that is $\sim 10\text{ to }12\text{ ns}$ per read and $\sim 85\text{ to }100\text{M}$ reads/sec per thread.
 - **Deterministic Lifetime & Zero Leaks**: Every attribute is strictly bound to an owning `Subgraph`. Unmounting or invalidating a subgraph instantly detaches and clears all child attributes and dependencies, returning node counts and memory footprint cleanly to baseline.
 - **Cross-Platform by Design**: Fully self-contained pure Swift implementation. Platform-specific concerns (such as Thread-Local Storage and synchronization locks) are isolated:
   - macOS/Linux: `pthread_key_t` and `pthread_mutex_t`.
@@ -61,91 +61,70 @@ specific API matching Apple's.
 
 ## Comprehensive Benchmark Suites
 
-`SwiftAttributeGraph` includes a comprehensive suite of performance benchmarks covering every critical execution path. All metrics below are measured on Apple Silicon ARM64 under `-c release` (Swift 6 toolchain, median of 5 warm runs). They come from earlier measurement runs and were **not re-run** for the latest revision; run the commands under *Running the Benchmarks* to reproduce them on your machine.
+Every figure below was measured again on **2026-11-28** with the code of this repository (commit `0e2d8ff` plus the change that lets the release test build compile, see *Running the Benchmarks*), on an Apple Silicon Mac under `-c release` (Swift 6.2.4). Timings on this machine move by tens of percent from one run to the next, so a range is given where several runs were made and the others are the median. The earlier figures of this page were taken before the page table, the node identifiers and the cancellation, indirect and cached-value fixes, and were **not** comparable with these.
 
-### 1. Comparative Engine Benchmarks (Native Apple vs SwiftAttributeGraph)
+### 1. Native Apple AttributeGraph vs SwiftAttributeGraph
 
-| Benchmark Scenario | Workload | Native Apple | SwiftAttributeGraph | Ratio (Engine vs Native) |
+Run with `tools/NativeProbe/Bench/bench.py`: the same workload in a probe linked to Apple's `AttributeGraph.framework` and in one linked to this engine, one warm-up and the median of 5 runs, with the same number of re-evaluations on both sides.
+
+| Workload | N | Native Apple | SwiftAttributeGraph | Engine vs native |
 |---|---|---|---|---|
-| **Hot Input Reads** | 10,000,000 reads | $\sim 115\text{ ms}$ | **$118.2\text{ ms}$** | **$1.03\times$ (Identical)** |
-| **Hot Rule Reads** | 10,000,000 reads | $\sim 118\text{ ms}$ | **$122.1\text{ ms}$** | **$1.03\times$ (Identical)** |
-| **Massive Creation** | 100,000 inputs & rules | $602.8\text{ ms}$ | **$47.9\text{ ms}$** | **$12.5\times$ faster** |
-| **Deep Chain (`hot-chain`)** | 100,000 serial levels | $347.5\text{ ms}$ | **$103.8\text{ ms}$** | **$3.3\times$ faster** |
-| **Fan-In (Many-to-One)** | 100,000 inputs | $1,421.1\text{ ms}$ | **$58.5\text{ ms}$** | **$24.2\times$ faster** |
-| **Subgraph Churn** | 10,000 subgraphs | $436.8\text{ ms}$ | **$28.4\text{ ms}$** | **$15.4\times$ faster** |
-| **Cascade Invalidation** | 10,000 shapes / nodes | $1,023.2\text{ ms}$ | **$61.9\text{ ms}$** | **$16.5\times$ faster** |
-| **Batch Writes** | 100,000 mutations | $1,254.8\text{ ms}$ | **$4.9\text{ ms} - 6.3\text{ ms}$** | **Optimized batching** |
+| Create inputs and rules (`create-inputs-rules`) | 100,000 | $855.4\text{ ms}$ | **$44.9\text{ ms}$** | $19\times$ faster |
+| Deep chain (`hot-chain`) | 100,000 | $614.6\text{ ms}$ | **$64.8\text{ ms}$** | $9.5\times$ faster |
+| Fan-out | 100,000 | $408.1\text{ ms}$ | **$52.1\text{ ms}$** | $7.8\times$ faster |
+| Fan-in (many to one) | 100,000 | $1,495.7\text{ ms}$ | **$32.7\text{ ms}$** | $46\times$ faster |
+| Diamond layers | 100,000 | $246.2\text{ ms}$ | **$67.2\text{ ms}$** | $3.7\times$ faster |
+| Equal-write cut | 100,000 | $432.1\text{ ms}$ | **$45.2\text{ ms}$** | $9.6\times$ faster |
+| Display-list shape | 10,000 | $1,092.0\text{ ms}$ | **$55.2\text{ ms}$** | $20\times$ faster |
+| Cold read | 5,000 | $104.3\text{ ms}$ | **$3.0\text{ ms}$** | $34\times$ faster |
+| Batch writes | 10,000 | $1,422.1\text{ ms}$ | **$1,153.0\text{ ms}$** | $1.2\times$ faster |
 
----
+Small workloads are not faster: at N = 1,000 the engine is slower than native in `diamond-layers` ($1.37\times$), `fan-out` ($1.32\times$), `equal-write-cut` ($1.17\times$) and `create-inputs-rules` ($1.09\times$), all under a millisecond. `subgraph-churn` is not in the table because the two sides count different numbers of re-evaluations, and the 100,000-subgraph and the 100,000-shape runs of native did not finish in 60 seconds. The ranges of every run are in the report that the script writes.
 
 ### 2. Specialized Production Benchmarks
 
-The engine features dedicated benchmark suites located in `Tests/SwiftAttributeGraphTests/Performance/`:
+The suites are in `Tests/SwiftAttributeGraphTests/Performance/`. Four release runs, minimum to maximum:
 
-#### A. Batch Writes Performance (`BatchWritesPerformanceTests`)
-- **100,000 sequential writes with dependents**: **$6.29\text{ ms}$** ($\sim 15.9\text{M}$ writes/sec, $63\text{ ns}$ per mutation with propagation).
-- **50,000 batched writes under `withoutUpdate`**: **$4.88\text{ ms}$** ($\sim 10.2\text{M}$ writes/sec).
+| Suite | Workload | Result |
+|---|---|---|
+| `HotReadPerformanceTests` | 10,000,000 warm input reads | $99\text{ to }119\text{ ms}$ |
+| | 10,000,000 warm rule reads | $102\text{ to }107\text{ ms}$ |
+| `BatchWritesPerformanceTests` | 100,000 sequential writes with dependents | $7.0\text{ to }12.2\text{ ms}$ ($\sim 8\text{ to }14\text{M}$ writes/sec) |
+| | 50,000 batched writes under `withoutUpdate` | $4.8\text{ to }14.1\text{ ms}$ |
+| `MemoryFootprintPerformanceTests` | 100,000 nodes across 10,000 subgraphs | $18.7\text{ to }26.6\text{ MB}$ resident ($\sim 196\text{ to }279\text{ bytes/node}$); the figure depends on what the test process allocated before |
+| `IndirectRedirectPerformanceTests` | 100,000 `setSource` across 10,000 indirect attributes | $91\text{ to }100\text{ ms}$ ($\sim 0.9\text{ to }1.0\ \mu\text{s}$ each) |
+| `MultiThreadContextPerformanceTests` | 800,000 evaluations on 8 threads | $61\text{ to }85\text{ ms}$ ($\sim 9.5\text{ to }13\text{M}$ evaluations/sec) |
+| `DynamicEdgePruningPerformanceTests` | 250,000 edge prunes and inserts | $79\text{ to }100\text{ ms}$ ($\sim 0.32\text{ to }0.40\ \mu\text{s}$ each) |
 
-#### B. Memory Footprint & Density (`MemoryFootprintPerformanceTests`)
-- **100,000 reactive nodes across 10,000 subgraphs**: **$14.16\text{ MB}$ Mach Resident Memory (RSS)**.
-- **Unit density**: **$\sim 148.4\text{ bytes/node}$** (including typed node value, node table entry, and dependency edge list).
-- **Reclamation**: Calling `subgraph.invalidate()` reclaims **100% of nodes**, returning `nodeCount` and live storage cleanly to **0**.
+Reclaiming a subgraph with `subgraph.invalidate()` frees every node it owns and brings `nodeCount` back to 0.
 
-#### C. Indirect Dynamic Redirection (`IndirectRedirectPerformanceTests`)
-- **100,000 dynamic redirects (`setSource`) across 10,000 active indirect attributes**: **$55.73\text{ ms}$**.
-- **Unit latency**: **$\sim 0.56\ \mu\text{s}$ per redirection** ($\sim 1.79\text{M}$ redirects/sec).
+### 3. UI Stress Simulation (`tools/Benchmarks`, `StressBenchmark`)
 
-#### D. Multi-Threaded Scalability (`MultiThreadContextPerformanceTests`)
-- **800,000 concurrent evaluations across 8 worker threads (`TaskGroup`)**: **$51.75\text{ ms}$**.
-- **Aggregate throughput**: **$\sim 15.46\text{M}$ evaluations/sec**.
-- **Thread-Local Storage (TLS)**: 0 lock contention during evaluation passes.
+A stress test of a reactive UI with 10,000 components and virtualized scrolling (median of 3 runs):
 
-#### E. Dynamic Edge Pruning (`DynamicEdgePruningPerformanceTests`)
-- **250,000 dynamic branch switch & edge-relinking operations (`if/else` simulation)**: **$42.21\text{ ms}$**.
-- **Unit latency**: **$\sim 0.17\ \mu\text{s}$ per edge** ($\sim 5.92\text{M}$ dynamic edge mutations/sec, $O(1)$ edge removal).
-
----
-
-### 3. Real-World UI Stress Simulation (`tools/Benchmarks/UISimulator`)
-
-A stress test simulating a complex, real-world reactive UI application with 10,000 dynamic components and virtualized scrolling:
-
-- **Component Tree Mounting**: 10,000 components ($30,000$ active reactive attributes) mounted in **$5.27\text{ ms}$**.
-- **60-Frame Steady State Animation**:
-  - Each frame performs 500 random state mutations across the tree.
-  - Mean frame computation latency: **$0.165\text{ ms}$**.
-  - 99th percentile frame latency ($p99$): **$0.252\text{ ms}$** (comfortably below the $1.6\text{ ms}$ 120 FPS UI budget).
-- **Global Theme / Fan-Out Invalidation**:
-  - 1 root environment change broadcast to 50,000 reading rules.
-  - Dirty notification propagation: **$0.519\text{ ms}$**.
-  - Complete lazy update pass: **$5.110\text{ ms}$**.
-- **Unmounting & Teardown**: 10,000 subgraphs destroyed in **$9.65\text{ ms}$**, returning graph node count cleanly to **0**.
+- **Mounting**: 10,000 components ($30,000$ reactive attributes) in **$5.9\text{ ms}$**; first frame $2.45\text{ ms}$.
+- **60 frames** with 500 random state mutations each: mean latency **$0.18\text{ ms}$**, median $0.16\text{ ms}$, $p95$ $0.26\text{ ms}$, $p99$ **$0.36\text{ ms}$** (a single run reached $0.62\text{ ms}$ and a maximum of $1.9\text{ ms}$), all below the $1.6\text{ ms}$ budget of a 120 FPS frame.
+- **Global theme fan-out**: one change reaching 50,000 reading rules, dirty propagation **$0.49\text{ ms}$**, complete lazy update **$4.4\text{ ms}$**.
+- **Teardown**: creating 10,000 subgraphs takes $6.6\text{ ms}$ and destroying them $17.8\text{ ms}$, and the node count returns to **0**.
+- **Deep chain**: a change at the start of a chain of 100,000 rules reaches the end in **$34\text{ ms}$** (budget 100 ms).
+- Node and subgraph counts do not grow over 500 repeated view cycles, resident memory stays flat over 1,000,000 mutations, and structure switching leaves no leaks.
 
 ---
 
 ## Running the Benchmarks
 
-All benchmark targets can be executed directly using the Swift toolchain:
+The performance suites import the engine with `@testable`, so in release they need `-Xswiftc -enable-testing`. (With Swift 6.2.4 that build used to stop with an LLVM verifier error in `ReflectionUtilities.swift`, caused by the compiler inlining a standard-library function there; the call now goes through a function that is not inlined.)
 
 ```bash
-# 1. Run ultra-hot read microbenchmarks (10M warm reads)
-swift test -c release --filter HotReadPerformanceTests
+# Hot reads, memory footprint, batch writes, multi-threaded evaluation, edge pruning and indirect redirects
+swift test -c release -Xswiftc -enable-testing --filter "HotReadPerformanceTests|MemoryFootprintPerformanceTests|BatchWritesPerformanceTests|MultiThreadContextPerformanceTests|DynamicEdgePruningPerformanceTests|IndirectRedirectPerformanceTests"
 
-# 2. Run memory footprint and RSS density benchmark
-swift test -c release --filter MemoryFootprintPerformanceTests
-
-# 3. Run high-throughput batch writes benchmark
-swift test -c release --filter BatchWritesPerformanceTests
-
-# 4. Run multi-threaded concurrency benchmark (8 threads)
-swift test -c release --filter MultiThreadContextPerformanceTests
-
-# 5. Run dynamic edge pruning benchmark
-swift test -c release --filter DynamicEdgePruningPerformanceTests
-
-# 6. Run the standalone Real-World UI Stress Benchmark (from tools/)
+# The UI stress benchmark (from tools/Benchmarks)
 cd ../tools/Benchmarks
 swift run -c release StressBenchmark
+
+# Native Apple AttributeGraph against this engine (needs a Mac and the probe, see COVERAGE.md)
+python3 ../NativeProbe/Bench/bench.py
 ```
 
 ---

@@ -200,7 +200,7 @@ func forEachEnumPayloadCase(of type: Any.Type, do body: (UnsafePointer<CChar>, I
             length += 1
             if byte >= 0x01 && byte <= 0x17 { length += 4 } else if byte >= 0x18 && byte <= 0x1F { length += 8 }
         }
-        guard let payload = _getTypeByMangledNameInContext(mangled, UInt(length), genericContext: descriptor, genericArguments: UnsafeRawPointer(genericArguments)) else { return false }
+        guard let payload = payloadTypeByMangledName(mangled, UInt(length), descriptor: descriptor, genericArguments: UnsafeRawPointer(genericArguments)) else { return false }
         if !body(namePointer, payloadIndex, payload) { return false }
         payloadIndex += 1
     }
@@ -225,4 +225,11 @@ struct ValueWitnessTableFlags {
     var size: Int
     var stride: Int
     var flags: UInt32
+}
+
+/// The stdlib's `_getTypeByMangledNameInContext`, behind a call that is not inlined: with `-c release -Xswiftc -enable-testing` the Swift 6.2.4 compiler
+/// inlines it here and produces LLVM IR that does not verify (a PHI of `ptr` and `i64`), which stops the build.
+@inline(never)
+private func payloadTypeByMangledName(_ name: UnsafePointer<UInt8>, _ length: UInt, descriptor: UnsafeRawPointer?, genericArguments: UnsafeRawPointer?) -> Any.Type? {
+    _getTypeByMangledNameInContext(name, length, genericContext: descriptor, genericArguments: genericArguments)
 }
