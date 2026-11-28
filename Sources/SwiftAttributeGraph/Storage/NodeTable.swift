@@ -96,7 +96,7 @@ struct NodeTable {
         if generation & 0xFFFF != 0xFFFF {
             generations[i] = generation + 1
             let key = Int(nativeOffsets[i] >> 2)
-            if key >= parked.count { parked.append(contentsOf: repeatElement(0, count: max(key + 1 - parked.count, parked.count))) }
+            if key >= parked.count { parked += [UInt32](repeating: 0, count: max(key + 1 - parked.count, parked.count)) }
             if parked[key] == 0 { parkedCount += 1 }
             parked[key] = index + 1
         } else {

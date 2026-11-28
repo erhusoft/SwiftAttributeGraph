@@ -31,6 +31,8 @@ extension Graph {
         precondition(subgraphs.isLive(subgraph.id), "observe: the subgraph was invalidated")
         let id = nextObserverID
         nextObserverID += 1
+        // Native keeps the observers of a subgraph in a block of 24 bytes taken from its first page when the first one is added (`ver37`).
+        if subgraphObservers[subgraph.id.index] == nil { _ = subgraphs.allocateInZone(of: subgraph.id.index, size: 24, alignment: 8) }
         subgraphObservers[subgraph.id.index, default: []].append(Observer(id: id, callback: onInvalidate))
         return SubgraphObservationToken(graph: self, subgraph: subgraph.id, id: id)
     }

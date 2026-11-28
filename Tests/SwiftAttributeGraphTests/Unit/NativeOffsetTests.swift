@@ -115,4 +115,66 @@ import Testing
         b.invalidate()
         #expect(inputs(graph, graph.makeSubgraph(), 1) == [1048])
     }
+
+    // MARK: the end of a page (ver37)
+
+    struct B1 { var a: UInt8 = 0 }
+    struct B2 { var a: UInt16 = 0 }
+    struct B4 { var a: UInt32 = 0 }
+    struct B12 { var a: UInt32 = 0, b: UInt32 = 0, c: UInt32 = 0 }
+    struct B16a8 { var a = 0, b = 0 }
+    struct B16a16 { var v = SIMD2<Double>(0, 0) }
+
+    private func offsets<T>(_ make: () -> T, count: Int = 30) -> (ids: [UInt32], next: UInt32) {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        let ids = (0..<count).map { _ in graph.nativeOffset(of: graph.withCurrent(sg) { Attribute(value: make()) }.erased) }
+        return (ids, inputs(graph, graph.makeSubgraph(), 1)[0])
+    }
+
+    @Test func theEightByteValueOfTheThirteenthIntGoesToTheEndOfTheFirstPage() {
+        let r = offsets { 0 }
+        #expect(r.ids == [536, 576, 616, 656, 696, 736, 776, 816, 856, 896, 936, 976, 1048, 1076, 1112, 1152, 1192, 1232, 1272, 1312, 1352, 1392,
+                          1432, 1472, 1560, 1600, 1640, 1680, 1720, 1760])
+        #expect(r.next == 2072)
+    }
+
+    @Test func aSmallerOrBiggerSizeClassDoesNotTakeTheEndOfAPage() {
+        let one = offsets { B1() }
+        #expect(one.ids.prefix(17) == [536, 568, 600, 632, 664, 696, 728, 760, 792, 824, 856, 888, 920, 952, 984, 1048, 1080])
+        #expect(one.next == 1560)
+        #expect(offsets { B2() }.ids == one.ids)
+        #expect(offsets { B4() }.ids == one.ids)
+        let twelve = offsets { B12() }
+        #expect(twelve.ids.prefix(15) == [536, 576, 616, 656, 696, 736, 776, 816, 856, 896, 936, 976, 1048, 1088, 1128])
+        #expect(twelve.next == 2072)
+    }
+
+    @Test func sixteenByteValuesLeaveTheirPagesWithoutReusingTheEnd() {
+        let a8 = offsets { B16a8() }
+        #expect(a8.ids.prefix(12) == [536, 584, 632, 680, 728, 776, 824, 872, 920, 968, 1048, 1096])
+        #expect(a8.next == 2072)
+        let a16 = offsets { B16a16() }
+        #expect(a16.ids.prefix(12) == [536, 592, 640, 688, 736, 784, 832, 880, 928, 976, 1048, 1104])
+        #expect(a16.next == 2072)
+    }
+
+    @Test func theObserversOfASubgraphTakeTwentyFourBytesOfItsFirstPage() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        _ = sg.addObserver {}
+        #expect(inputs(graph, sg, 3) == [560, 600, 640])
+        let other = graph.makeSubgraph()
+        _ = other.addObserver {}
+        _ = other.addObserver {}
+        #expect(inputs(graph, other, 1) == [1072])
+    }
+
+    @Test func aSubgraphThatAlreadyHasObserversTakesAFreedPageAsSoonAsItIsCreated() {
+        let graph = Graph()
+        let a = graph.makeSubgraph(); _ = a.addObserver {}
+        let b = graph.makeSubgraph(); _ = b.addObserver {}
+        a.invalidate()
+        let c = graph.makeSubgraph(); _ = c.addObserver {}
+        #expect(inputs(graph, c, 1) == [560])
+        _ = b
+    }
 }
