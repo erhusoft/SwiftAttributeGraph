@@ -384,17 +384,20 @@ public final class Graph {
         guard isValid(subgraph), flags.rawValue != 0 else { return }
         withoutUpdate {
             var updatedAny = true
+            // A node that is still dirty after its update (cancelled, or kept dirty by a body mutation) is not run again by the next pass of this call, as in
+            // native, where each attribute of the subgraph is updated once (`ver39`, 4c: a cancelled rule ran once).
+            var leftDirty = Set<Int>()
             while updatedAny {
                 updatedAny = false
                 for sgIndex in subgraphs.reverseCreationSubgraphOrder(from: subgraph.id.index) {
                     let members = subgraphs.members[Int(sgIndex)]
                     for member in members.reversed() where table.isLive(index: member) {
                         let m = Int(member)
-                        if (table.flags[m] & flags.rawValue) != 0 && (table.state[m] & NodeState.dirty) != 0 {
+                        if (table.flags[m] & flags.rawValue) != 0 && (table.state[m] & NodeState.dirty) != 0 && !leftDirty.contains(m) {
                             update(member)
                             // A node that is still dirty (cancelled, or kept dirty by a body mutation) must not
                             // make the walk repeat forever.
-                            if table.state[m] & NodeState.dirty == 0 { updatedAny = true }
+                            if table.state[m] & NodeState.dirty == 0 { updatedAny = true } else { leftDirty.insert(m) }
                         }
                     }
                     // Native `Subgraph::update` delivers the pending invalidations after each subgraph it processes, not only at the end

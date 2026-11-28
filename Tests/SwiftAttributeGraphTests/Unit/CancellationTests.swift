@@ -189,17 +189,17 @@ struct CooperativeCancellationTests {
         #expect(graph.value(of: attr) == 101)
         let confirmedVersion = graph.table.versions[Int(attr.id.index)]
 
-        // Cancelled attempt mutates `attempts` to 2, but preserves confirmed value 101 and version.
+        // The cancelled attempt mutates `attempts` to 2. Native AttributeGraph stores the value it returned (202) as usual, so its version moves (`ver39`),
+        // and keeps the node dirty with the changed input marked.
         shouldCancel = true
         graph.setValue(2, for: source)
-        // Native AttributeGraph writes the returned value (202) on cancellation while keeping the node dirty.
         #expect(graph.value(of: attr) == 202)
-        #expect(graph.table.versions[Int(attr.id.index)] == confirmedVersion)
+        #expect(graph.table.versions[Int(attr.id.index)] == confirmedVersion &+ 1)
 
         // Retry mutates `attempts` to 3 (no rollback of internal rule state) and publishes 302.
         shouldCancel = false
         #expect(graph.value(of: attr) == 302)
-        #expect(graph.table.versions[Int(attr.id.index)] == confirmedVersion &+ 1)
+        #expect(graph.table.versions[Int(attr.id.index)] == confirmedVersion &+ 2)
     }
 
     @Test func retryProducingSameValueAfterCancellationDoesNotBumpVersionOrPropagate() {
@@ -297,6 +297,63 @@ struct CancellationOfARuleThatReadNothingTests {
         #expect(graph.value(of: rule) == -1)
         shouldCancel = false
         #expect(graph.value(of: rule) == 11)
+        #expect(runs == 2)
+    }
+}
+
+/// `ver39` (4a) on native 15.8.3: a rule that read inputs and was cancelled runs again on the next read only when one of those inputs had changed when the run
+/// began (or the rule had no value, so its edges are new). A rule whose inputs did not change, run again by `invalidateValue()`, stays clean.
+@Suite("CancellationOfARuleThatReadInputs")
+struct CancellationOfARuleThatReadInputsTests {
+    private func make(shouldCancel: @escaping () -> Bool, runs: @escaping () -> Void) -> (Graph, Attribute<Int>, Attribute<Int>) {
+        let graph = Graph()
+        let input = graph.makeInput(1)
+        let rule = graph.makeRule { () -> Int in
+            runs()
+            let v = input.value
+            if shouldCancel() { graph.cancelUpdate() }
+            return v
+        }
+        return (graph, input, rule)
+    }
+
+    @Test func aCancelledRuleWhoseInputDidNotChangeStaysClean() {
+        var cancel = false; var runs = 0
+        let (graph, _, rule) = make(shouldCancel: { cancel }, runs: { runs += 1 })
+        _ = graph.value(of: rule)
+        #expect(runs == 1)
+        cancel = true
+        graph.invalidateValue(of: rule)
+        _ = graph.value(of: rule)
+        #expect(runs == 2)
+        cancel = false
+        _ = graph.value(of: rule)
+        #expect(runs == 2)
+    }
+
+    @Test func aCancelledRuleWhoseInputChangedRunsAgain() {
+        var cancel = false; var runs = 0
+        let (graph, input, rule) = make(shouldCancel: { cancel }, runs: { runs += 1 })
+        _ = graph.value(of: rule)
+        cancel = true
+        graph.setValue(5, for: input)
+        #expect(graph.value(of: rule) == 5)
+        #expect(runs == 2)
+        cancel = false
+        #expect(graph.value(of: rule) == 5)
+        #expect(runs == 3)
+        graph.setValue(6, for: input)
+        #expect(graph.value(of: rule) == 6)
+        #expect(runs == 4)
+    }
+
+    @Test func aRuleCancelledOnItsFirstRunRunsAgainBecauseItsEdgesAreNew() {
+        var cancel = true; var runs = 0
+        let (graph, _, rule) = make(shouldCancel: { cancel }, runs: { runs += 1 })
+        _ = graph.value(of: rule)
+        #expect(runs == 1)
+        cancel = false
+        _ = graph.value(of: rule)
         #expect(runs == 2)
     }
 }

@@ -594,7 +594,8 @@ extension Graph {
             let node = frames[top].node
             let n = Int(node)
             if frames[top].isCancelled {
-                table.state[n] = (table.state[n] & ~NodeState.evaluating) | NodeState.dirty | NodeState.pending
+                // Native pops a cancelled frame and only clears its updating bit: the node keeps the dirty and pending bits it had (`ver39`, 4b: 89, not 91).
+                table.state[n] = table.state[n] & ~NodeState.evaluating
                 frames.removeLast()
                 continue
             }
@@ -742,11 +743,23 @@ extension Graph {
         evaluatingNode = previousNode
 
         if !frames.isEmpty, frames[frames.count - 1].isCancelled {
-            // Native `UpdateStack::update` leaves a cancelled node dirty and clears its pending bit, and keeps the `changed` bit of its input edges: the
-            // node runs again on the next read only when an input is still marked. A rule that read nothing has no edge to mark, so it keeps the value
-            // it returned and is not run again (`ver` scenarios of the `FUZZ_CANCEL` phase).
-            let pending = table.inputs[n].isEmpty ? 0 : NodeState.pending
-            table.state[n] = (table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | pending | NodeState.hasValue
+            // Native `UpdateStack::update` leaves a cancelled node dirty, clears its pending bit and keeps the `changed` bit of its input edges
+            // (decompiled 15.8.3; `ver39`): the node runs again on the next read only if an edge was changed when the run began, which includes the
+            // edges of a rule that had no value, and a rule that read nothing, or whose inputs had not changed, stays clean.
+            // The edges that were changed keep that: the version they saw is made to differ from the current one, so the next read finds them changed
+            // and runs the rule, with no pending bit (native reports 89 for a cancelled rule, not 91).
+            table.inputs[n].withUnsafeMutableBufferPointer { edges in
+                for i in edges.indices where edges[i].changed {
+                    edges[i].seenVersion = table.versions[Int(edges[i].source)] &- 1
+                }
+            }
+            table.state[n] = (table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | NodeState.hasValue
+            // The value the rule returned is stored as usual, so a reader sees it as changed (`ver39`, 4a with a parent).
+            if changed {
+                globalVersion &+= 1
+                changeCount &+= 1
+                table.versions[n] &+= 1
+            }
             return
         }
 
