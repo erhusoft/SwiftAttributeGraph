@@ -19,6 +19,15 @@ public struct AttributeID: Hashable, Sendable {
         rawValue = (UInt64(generation) << 32) | UInt64(index)
     }
 
+    /// Whether both IDs name the same slot of the same graph (the generation counter is ignored; the graph tag in its top half is not).
+    @inlinable func sameSlot(as other: AttributeID) -> Bool {
+        index == other.index && graphTag == other.graphTag
+    }
+    @inlinable func hashSlot(into hasher: inout Hasher) {
+        hasher.combine(index)
+        hasher.combine(graphTag)
+    }
+
     @inlinable var index: UInt32 { UInt32(truncatingIfNeeded: rawValue) }
     @inlinable var generation: UInt32 { UInt32(truncatingIfNeeded: rawValue >> 32) }
 

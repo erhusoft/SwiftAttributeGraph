@@ -2,6 +2,11 @@
 @dynamicMemberLookup
 @propertyWrapper
 public struct Attribute<Value>: Hashable, Sendable {
+    /// Two handles are equal when they name the same slot of the same graph, as in native AttributeGraph, whose identifier is an offset with no
+    /// generation: the handle of a freed attribute equals the one that takes its slot next.
+    @inlinable public static func == (lhs: Attribute<Value>, rhs: Attribute<Value>) -> Bool { lhs.id.sameSlot(as: rhs.id) }
+    @inlinable public func hash(into hasher: inout Hasher) { id.hashSlot(into: &hasher) }
+
     /// The ID of the attribute inside its graph.
     public let id: AttributeID
 
@@ -44,6 +49,10 @@ public struct Attribute<Value>: Hashable, Sendable {
 
 /// A handle to an attribute whose value type is not known at the use site.
 public struct AnyAttribute: Hashable, Sendable {
+    /// The same rule as for ``Attribute``: the slot and the graph, not the generation.
+    @inlinable public static func == (lhs: AnyAttribute, rhs: AnyAttribute) -> Bool { lhs.id.sameSlot(as: rhs.id) }
+    @inlinable public func hash(into hasher: inout Hasher) { id.hashSlot(into: &hasher) }
+
     /// The flags of an attribute, as native names them (`AnyAttribute.Flags`).
     public typealias Flags = AttributeFlags
 
