@@ -28,7 +28,7 @@ extension Attribute {
 
     /// An input that has no value yet, made in the current subgraph (`Attribute.init(type:)` in native AttributeGraph). Its value state is
     /// dirty and pending until it is written; reading it before stops the program. Native keeps the dirty and pending bits after the first write
-    /// (value state 11); the engine clears them (8).
+    /// (value state 11), and so does the value state the engine reports.
     public init(type _: Value.Type) {
         let graph = Attribute.graphOfTheCurrentSubgraph(creating: External<Value>.self)
         self = graph.makeEmptyInput(Value.self)
@@ -50,6 +50,7 @@ extension Graph {
     func makeEmptyInput<Value>(_ type: Value.Type, comparison: ValuePolicy = .comparison(.equatableAlways)) -> Attribute<Value> {
         assertOwnThread()
         let node = InputNode<Value>(value: nil, type: nodeType(comparison, for: Value.self))
+        node.noValueAtCreation = true
         return Attribute(id: allocateEmptyInput(node))
     }
 

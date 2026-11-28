@@ -11,6 +11,14 @@
     /// gives its own address.
     var bodyPointer: UnsafeRawPointer { UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque()) }
 
+    /// Whether the node is an input (it has no rule to run).
+    var isInput: Bool { false }
+    /// The flags of the type of the body, as native keeps them in the type of the attribute (`_AttributeBody.flags`). Only
+    /// ``Graph/valueStateImpl(of:)`` reads them: an input is an `External`, whose flags are empty.
+    var bodyTypeFlags: AttributeTypeFlags { [] }
+    /// Whether the node was made with no value (`Attribute.init(type:)`): native keeps it dirty and pending after its first write.
+    var madeWithNoValue: Bool { false }
+
     /// Whether this is an offset attribute (`unsafeOffset`), which native does not count as a direct attribute.
     var isOffsetAttribute: Bool { false }
 
@@ -99,6 +107,10 @@
 @usableFromInline final class InputNode<Value>: TypedNode<Value> {
     override var bodyType: Any.Type { External<Value>.self }
     override var allocatesValueAtCreation: Bool { true }
+    override var isInput: Bool { true }
+    override var bodyTypeFlags: AttributeTypeFlags { External<Value>.flags }
+    var noValueAtCreation = false
+    override var madeWithNoValue: Bool { noValueAtCreation }
 
     /// The body of an input is an `External<Value>`, which stores nothing; native lets `mutateBody(as: External<Value>.self)` run on it [O, `api8d`].
     override func mutateRuleBody<Target>(as type: Target.Type, _ body: (inout Target) -> Void) -> Bool {
@@ -124,6 +136,7 @@
 
 /// A rule given as a closure.
 @usableFromInline final class ClosureRuleNode<Value>: TypedNode<Value> {
+    override var bodyTypeFlags: AttributeTypeFlags { [.mainThread] }
     override var layoutOfBody: (size: Int, alignment: Int) { (16, 8) }
     @usableFromInline let body: () -> Value
 
@@ -151,6 +164,7 @@
 
 /// A rule given as a type that conforms to ``Rule``.
 @usableFromInline final class TypeRuleNode<R: Rule>: TypedNode<R.Value> {
+    override var bodyTypeFlags: AttributeTypeFlags { R.flags }
     override var layoutOfBody: (size: Int, alignment: Int) { nativeBodyLayout(of: R.self) }
     @usableFromInline var rule: R
 
@@ -189,6 +203,7 @@
 
 /// A rule given as a type that conforms to ``StatefulRule``.
 final class StatefulRuleNode<R: StatefulRule>: TypedNode<R.Value> {
+    override var bodyTypeFlags: AttributeTypeFlags { R.flags }
     override var layoutOfBody: (size: Int, alignment: Int) { nativeBodyLayout(of: R.self) }
     var rule: R
 
@@ -254,6 +269,7 @@ final class IndirectNode<Value>: AnyIndirectNode {
 
 /// A stateful rule given as a closure.
 final class ClosureStatefulRuleNode<Value>: TypedNode<Value> {
+    override var bodyTypeFlags: AttributeTypeFlags { [.mainThread] }
     override var layoutOfBody: (size: Int, alignment: Int) { (16, 8) }
     let body: (inout RuleContext<Value>) -> Void
 

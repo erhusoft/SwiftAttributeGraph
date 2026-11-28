@@ -22,6 +22,17 @@ extension Graph {
         if state & NodeState.pending != 0 { result.insert(.pending) }
         if state & NodeState.hasValue != 0 { result.insert(.valueExists) }
         if state & NodeState.selfModified != 0 { result.insert(.selfModified) }
-        return result
+        var raw = result.rawValue
+        if let box = table.boxes[Int(attribute.id.index)] {
+            // Native reports, next to the documented bits, 0x10 and 0x40 for a body whose type has the `mainThread` flag (`value_state`
+            // reads two bits that `add_attribute` copies from the type flags), a rule that has not run as dirty and pending, and an
+            // input made with no value as dirty and pending for good (`ver33`).
+            if box.bodyTypeFlags.contains(.mainThread) { raw |= 0x50 }
+            if !box.isInput, raw & ValueState.valueExists.rawValue == 0, raw & ValueState.dirty.rawValue != 0 {
+                raw |= ValueState.pending.rawValue
+            }
+            if box.madeWithNoValue { raw |= ValueState.dirty.rawValue | ValueState.pending.rawValue }
+        }
+        return ValueState(rawValue: raw)
     }
 }
