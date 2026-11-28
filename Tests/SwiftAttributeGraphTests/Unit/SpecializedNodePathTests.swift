@@ -70,7 +70,7 @@ import Testing
 
         graph.setValue(1, for: plain)                       // equal: cut, nothing reruns
         #expect(graph.value(of: sum) == 11 && runs == 1)
-        graph.setValue(20, for: indirect)                   // through the indirect, to its source
+        graph.setValue(20, for: target)                     // the source of the indirect is written directly
         #expect(graph.value(of: target) == 20)
         #expect(graph.value(of: sum) == 21 && runs == 2)
 

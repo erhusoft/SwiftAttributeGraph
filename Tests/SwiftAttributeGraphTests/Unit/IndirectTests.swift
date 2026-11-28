@@ -15,14 +15,24 @@ import Testing
         #expect(graph.value(of: source) == 42)
     }
 
-    @Test func writingToAnIndirectAttributeWritesTheSource() {
+    /// Native `AGGraphSetValue` stops with `non-direct attribute id` when the identifier is an indirect one (decompiled 15.8.3; fuzzer `FUZZ_INDIRECT`,
+    /// where `IndirectAttribute.value = ...` stopped the native program in 3,000 of 10,000 sequences). The engine used to write the source instead.
+    @Test func writingToAnIndirectAttributeStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            let source = graph.makeInput(1)
+            let indirect = graph.makeIndirect(source)
+            graph.setValue(100, for: indirect)
+        }
+    }
+
+    @Test func theSourceOfAnIndirectAttributeCanBeWrittenDirectly() {
         let graph = Graph()
         let source = graph.makeInput(1)
         let indirect = graph.makeIndirect(source)
 
-        graph.setValue(100, for: indirect)
+        graph.setValue(100, for: source)
 
-        #expect(graph.value(of: source) == 100)
         #expect(graph.value(of: indirect) == 100)
     }
 
@@ -98,9 +108,9 @@ import Testing
         let a = graph.makeIndirect(source)
         let b = graph.makeIndirect(source)
 
-        graph.setValue(3, for: a)
+        graph.setValue(3, for: source)
+        #expect(graph.value(of: a) == 3)
         #expect(graph.value(of: b) == 3)
-        #expect(graph.value(of: source) == 3)
     }
 
     @Test func anIndirectToAnInputIsNotARule() {
@@ -108,8 +118,8 @@ import Testing
         let source = graph.makeInput(9)
         let indirect = graph.makeIndirect(source)
 
-        // Writing to an indirect must be allowed (it's not a rule).
-        graph.setValue(42, for: indirect)
+        // The source of an indirect is written directly (writing the indirect stops the program, as in native), and the indirect shows it.
+        graph.setValue(42, for: source)
         #expect(graph.value(of: indirect) == 42)
     }
 
@@ -447,5 +457,23 @@ import Testing
         graph.setValue(Pair(left: 5, right: 200), for: p)
         #expect(graph.value(of: reader) == 10)
         #expect(runs == 2)
+    }
+}
+
+/// Native `indirect_attribute_set` does not look at the old source (it only drops the dependencies recorded for it), so an indirect whose source died can be
+/// pointed at another attribute (fuzzer `FUZZ_INDIRECT`, seeds 60, 208, 239, 255).
+@Suite("RedirectingAnIndirectWhoseSourceDied")
+struct RedirectingAnIndirectWhoseSourceDiedTests {
+    @Test func anIndirectWhoseSourceWasFreedCanBeRedirected() {
+        let graph = Graph()
+        let owner = graph.makeSubgraph(); let doomed = graph.makeSubgraph()
+        let old = graph.withCurrent(doomed) { graph.makeInput(1) }
+        let indirect = graph.withCurrent(owner) { graph.makeIndirect(old) }
+        let other = graph.withCurrent(owner) { graph.makeInput(7) }
+        _ = graph.value(of: indirect)
+        doomed.invalidate()
+        graph.setSource(other, for: indirect)
+        #expect(graph.value(of: indirect) == 7)
+        #expect(indirect.source == other)
     }
 }

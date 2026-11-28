@@ -563,9 +563,9 @@ public final class Graph {
         precondition(cursor.index != index,
                      "setSource(_:for:): cycle detected (an indirect attribute cannot redirect to itself)")
 
-        let oldResolved = resolveIndirectNode(box.source)
+        // Native `indirect_attribute_set` never looks at the old source (it only drops what was recorded for it), so a source that died does not matter.
+        let oldVal = resolveLiveIndirectNode(box.source).flatMap { resolvedValueIfAvailable(of: $0) }
         let newResolved = resolveIndirectNode(newSource.id)
-        let oldVal = resolvedValueIfAvailable(of: oldResolved)
         let newVal = resolvedValueIfAvailable(of: newResolved)
 
         let s = Int(newSource.id.index)

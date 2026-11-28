@@ -45,6 +45,19 @@ extension Graph {
         return inputChanged(of: node, source: source.id.index) ?? false
     }
 
+    /// The same as ``resolveIndirectNode(_:)``, or `nil` when a link of the chain is dead.
+    func resolveLiveIndirectNode(_ id: AttributeID) -> UInt32? {
+        var current = id
+        while true {
+            guard table.isLive(current) else { return nil }
+            let index = current.index
+            if table.state[Int(index)] & NodeState.indirect == 0 { return index }
+            if offsetFieldReaders[index] != nil { return index }
+            guard let box = table.box(at: index) as? AnyIndirectNode else { return index }
+            current = box.source
+        }
+    }
+
     /// Resolves a chain of indirect attributes iteratively to its terminal non-indirect source (untyped).
     func resolveIndirectNode(_ id: AttributeID) -> UInt32 {
         var current = id

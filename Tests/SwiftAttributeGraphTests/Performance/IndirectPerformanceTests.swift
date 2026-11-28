@@ -10,7 +10,7 @@ import Testing
         var samples: [Double] = []
         for value in 1...7 {
             let duration = ContinuousClock().measure {
-                graph.setValue(value, for: last)
+                graph.setValue(value, for: source)
                 _ = graph.value(of: last)
             }
             #expect(graph.value(of: source) == value)

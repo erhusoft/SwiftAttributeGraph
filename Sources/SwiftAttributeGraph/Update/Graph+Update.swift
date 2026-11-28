@@ -537,12 +537,9 @@ extension Graph {
     @usableFromInline
     func setValueSlowly<Value>(_ value: Value, for attribute: Attribute<Value>) {
         let index = Int(attribute.id.index)
-        // An indirect attribute redirects to another attribute: writing it writes to the terminal source.
+        // Native `AGGraphSetValue` stops when the identifier is not a direct one, and an indirect attribute (or an offset one) is not: only a node can be written.
         if table.state[index] & NodeState.indirect != 0 {
-            precondition(offsetFieldReaders[attribute.id.index] == nil,
-                         "setValue(_:for:): cannot write to an offset-field attribute")
-            setValue(value, for: resolveIndirect(attribute))
-            return
+            preconditionFailure("non-direct attribute id: \(attribute.id.index)")
         }
 
         let oldValue = hasPartialEdgeComparison ? typedNode(attribute).value : nil

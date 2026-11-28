@@ -38,8 +38,8 @@ import Testing
             var last = source
             for _ in 0..<20_000 { last = graph.makeIndirect(last) }
             #expect(graph.value(of: last) == 1)
-            graph.setValue(2, for: last)
-            #expect(graph.value(of: source) == 2)
+            graph.setValue(2, for: source)
+            #expect(graph.value(of: last) == 2)
             let rule = graph.makeResumableRule(Copy(source: last))
             #expect(graph.value(of: rule) == 2)
             graph.setValue(3, for: source)
