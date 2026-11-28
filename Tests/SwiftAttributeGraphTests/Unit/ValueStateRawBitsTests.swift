@@ -72,4 +72,54 @@ import Testing
         _ = graph.value(of: rule)
         #expect(raw(rule.erased) == 88)
     }
+
+    struct NoFlags: Rule {
+        static var flags: AttributeTypeFlags { [] }
+        var value: Int { 1 }
+    }
+    struct MainAndAsync: Rule {
+        static var flags: AttributeTypeFlags { [.mainThread, .asyncThread] }
+        var value: Int { 1 }
+    }
+
+    @Test func aMapAndAFocusCarryNoMainThreadBitsButAreDirtyAndPendingUntilTheyRun() {
+        struct Box { var a = 1 }
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        let source = graph.withCurrent(sg) { Attribute(value: 1) }
+        let box = graph.withCurrent(sg) { Attribute(value: Box()) }
+        let map = graph.withCurrent(sg) { graph.makeMap(source) { $0 + 1 } }
+        let focus = graph.withCurrent(sg) { graph.makeFocus(box, keyPath: \.a) }
+        #expect(raw(map.erased) == 3)
+        #expect(raw(focus.erased) == 3)
+        _ = graph.value(of: map); _ = graph.value(of: focus)
+        #expect(raw(map.erased) == 8)
+        #expect(raw(focus.erased) == 8)
+        graph.setValue(2, for: source); graph.setValue(Box(a: 2), for: box)
+        #expect(raw(map.erased) == 9)
+        #expect(raw(focus.erased) == 9)
+        _ = graph.value(of: map); _ = graph.value(of: focus)
+        #expect(raw(map.erased) == 8)
+        #expect(raw(focus.erased) == 8)
+    }
+
+    @Test func aRuleThatOverridesItsFlagsFollowsThem() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        let none = graph.withCurrent(sg) { Attribute(NoFlags()) }
+        let both = graph.withCurrent(sg) { Attribute(MainAndAsync()) }
+        #expect(raw(none.erased) == 3)
+        #expect(raw(both.erased) == 83)
+        _ = graph.value(of: none); _ = graph.value(of: both)
+        #expect(raw(none.erased) == 8)
+        #expect(raw(both.erased) == 88)
+    }
+
+    @Test func anIndirectAttributeReportsTheStateOfItsSource() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        let input = graph.withCurrent(sg) { Attribute(value: 1) }
+        let rule = graph.withCurrent(sg) { Attribute(PlainRule(input: input)) }
+        let indirect = graph.withCurrent(sg) { IndirectAttribute(source: rule) }
+        #expect(raw(indirect.identifier) == 83)
+        _ = graph.value(of: rule)
+        #expect(raw(indirect.identifier) == 88)
+    }
 }

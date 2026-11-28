@@ -16,14 +16,16 @@ extension Graph {
     func valueStateImpl(of attribute: AnyAttribute) -> ValueState {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "valueState(of:): the attribute is dead")
-        let state = table.state[Int(attribute.id.index)]
+        // An indirect attribute reports the state of the attribute it ends at, as native does (`ver34`, case 4d).
+        let index = Int(resolveIndirectNode(attribute.id))
+        let state = table.state[index]
         var result: ValueState = []
         if state & NodeState.dirty != 0 { result.insert(.dirty) }
         if state & NodeState.pending != 0 { result.insert(.pending) }
         if state & NodeState.hasValue != 0 { result.insert(.valueExists) }
         if state & NodeState.selfModified != 0 { result.insert(.selfModified) }
         var raw = result.rawValue
-        if let box = table.boxes[Int(attribute.id.index)] {
+        if let box = table.boxes[index] {
             // Native reports, next to the documented bits, 0x10 and 0x40 for a body whose type has the `mainThread` flag (`value_state`
             // reads two bits that `add_attribute` copies from the type flags), a rule that has not run as dirty and pending, and an
             // input made with no value as dirty and pending for good (`ver33`).
