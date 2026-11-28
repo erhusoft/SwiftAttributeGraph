@@ -28,7 +28,7 @@ Every row below carries one of these evidence levels:
 |---|---|
 | Oracle scenarios (211) | **All 211 identical**; stable over 3 repeats, debug and release |
 | Differential fuzzer of the whole graph (subgraphs, attributes, rules, flags, invalidations, deferrals; 2 contexts) | **0 differences in 20,000 sequences of 40 operations** (debug and release); 1 in the next 50,000 (seed 76354); 1 in 5,000 sequences of 80 operations (seed 4863, an order of `forEach`); four defective older engines are detected in 32 to 46 % of the sequences. See the fuzzer notes below |
-| Engine unit tests | 841 tests, including performance and stack-depth tests |
+| Engine unit tests | 844 tests, including performance and stack-depth tests |
 | Public declarations of the native Swift interface | **Compile audit:** 177 of 188 function and property references resolve against the engine. The other 11 are out of scope (see [Out of scope](#out-of-scope)) |
 
 How the API count was made: a Swift file with one reference per function and property of the native Swift interface (with its argument labels) is
