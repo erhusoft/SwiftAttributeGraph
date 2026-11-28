@@ -19,13 +19,11 @@ extension Attribute {
         return current.graph
     }
 
-    /// An input holding `value`, made in the current subgraph (`Attribute.init(value:)` in native AttributeGraph). Its body is `External<Value>`.
-    /// A write counts as a change when the bytes of the value differ, whatever its `==` says: `0.0` to `-0.0` changes, a `nan` written over the
-    /// same `nan` does not, and a value whose `==` is always `true` or always `false` is still compared by its bytes (`ver31` on macOS 15.8.3, cold
-    /// and warm alike). Stops the program when no subgraph is current.
+    /// An input holding `value`, made in the current subgraph (`Attribute.init(value:)` in native AttributeGraph). Its body is `External<Value>`,
+    /// which compares its values as `equatableAlways`. Stops the program when no subgraph is current.
     public init(value: Value) {
         let graph = Attribute.graphOfTheCurrentSubgraph(creating: External<Value>.self)
-        self = graph.makeInput(value, comparison: .comparison(.bitwise))
+        self = graph.makeInput(value, comparison: .comparison(.equatableAlways))
     }
 
     /// An input that has no value yet, made in the current subgraph (`Attribute.init(type:)` in native AttributeGraph). Its value state is
