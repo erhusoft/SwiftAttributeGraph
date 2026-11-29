@@ -256,3 +256,29 @@ La primera sonda tocaba una entrada con `cachedValueIfExists` antes del fallo: e
 Siguiente: reglas valueState **25/8/89**. Después: doble evaluación mediante indirecto cancelado, aristas/diferencia 12 y fase de reflexión. Las ocho diferencias CACHED siguen abiertas; C1 no las resuelve. Sigue sin confirmarse el supuesto de flags conservados en subgrafos reciclados y faltan fases completas de contextos compartidos y observadores.
 
 Evidencia conservada: `tools/GraphContinuationProbe/Results/Block3-2026-11-29/`.
+
+
+## Actualización de valueState — 2026-11-29
+
+- Tres tests rojos originales: nativo 25/8/89 frente a motor 9/9/88. Prueba de 20.000 aristas también roja sobre la base. La invalidación explícita tuvo una prueba roja adicional sobre el intento intermedio. Los cinco tests pasan con la implementación final.
+- Suite completa sin paralelismo: **893 debug / 892 release**, cero fallos.
+- Oráculo: **150 observaciones idénticas**, tres repeticiones por configuración; incluye estados, C1, G2 y enlaces tardíos. Estados aporta 24 observaciones.
+- Fuzzer principal: **140.000 pares de 40 operaciones y 20.000 de 80**. DEFAULT, INDIRECT, RESUMABLE y CANCEL: cero diferencias en ambos rangos y configuraciones. A 80 operaciones solo **4863 y 6786**, con trazas idénticas a la base.
+- CACHED: **1/2 diferencias por rango**, frente a 4/4. Quedan **1164, 203605, 203892**; resueltas **3362, 4057, 4787, 201456, 203523**.
+- ALL: **2/1**, frente a 4/1. Quedan **1447, 3904, 202162**; resueltas **1740 y 4787**. 202162 continúa como diferencia fría de contador.
+- VALUES: **101/100 debug, 92/88 release**, ventana fría nativa. Las **207 diferencias debug y 186 release** de la campaña completa producen exactamente la misma traza con `1e85d63`: **cero regresiones nuevas**. Las campañas dirigidas adicionales de CACHED/ALL no se suman a los 160.000 pares principales.
+- Matrices A/B/C y ver24/25 sin regresiones; ver26 conserva 33/49 y ver33 las 40 líneas válidas por variante, con diagnósticos separados de atributos destruidos.
+- StressBenchmark, medianas de tres corridas intercaladas: creación **9,85 → 9,93 ms**, liberación **18,70 → 18,64 ms**. Ambas dentro del límite de +10 %; ningún caso del benchmark falló.
+- SHA-256 de los **243 archivos Sources/Tests** idéntico entre ambas compilaciones finales y al terminar la campaña.
+
+## Intentos intermedios
+
+El primer cambio trataba igual la mutación y la invalidación explícita; una sonda adicional mostró la distinción y se corrigió antes de la validación final. El primer recorrido del bit heredado revisaba ramas ya marcadas: una muestra de pila identificó el coste en la prueba de escrituras. Se sustituyó por propagación incremental dentro de este arreglo. La prueba de 500 escrituras pasó de unos 692 ms en el intento intermedio a unos 58 ms en la suite final. Esto no es una pasada general de optimización ni una afirmación estadística frente a la base.
+
+Los logs y compilaciones sin prefijo `final` son diagnósticos intermedios y **no** se usan para las cifras finales anteriores. La campaña final se recompiló y repitió después de los cambios.
+
+## Pendientes
+
+Siguiente: doble evaluación de una regla cancelada leída a través de un indirecto. Después: aristas/diferencia 12 y fase de reflexión. Las tres diferencias CACHED y las tres de ALL siguen abiertas. También siguen pendientes las fases completas de contextos compartidos/observadores y el supuesto no confirmado de flags conservados en subgrafos reciclados.
+
+Evidencia: `tools/GraphContinuationProbe/Results/Block4-2026-11-29/`.

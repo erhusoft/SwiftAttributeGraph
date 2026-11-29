@@ -25,6 +25,7 @@ extension Graph {
         if state & NodeState.hasValue != 0 { result.insert(.valueExists) }
         if state & NodeState.selfModified != 0 { result.insert(.selfModified) }
         var raw = result.rawValue
+        if state & NodeState.propagatedMainThread != 0 { raw |= 0x10 }
         if let box = table.boxes[index] {
             // Native reports, next to the documented bits, 0x10 and 0x40 for a body whose type has the `mainThread` flag (`value_state`
             // reads two bits that `add_attribute` copies from the type flags), a rule that has not run as dirty and pending, and an

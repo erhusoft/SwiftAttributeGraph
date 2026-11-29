@@ -430,7 +430,7 @@ extension Graph {
 
     /// The invalidation shared by ``invalidateValue(of:)-(AnyAttribute)`` and ``mutateBody(of:as:invalidating:_:)``;
     /// it does not check whether a rule is running.
-    func invalidateRuleValue(_ attribute: AnyAttribute) {
+    func invalidateRuleValue(_ attribute: AnyAttribute, propagatingAlreadyDirty: Bool = true) {
         let index = attribute.id.index
         let n = Int(index)
         precondition(table.state[n] & NodeState.isRule != 0, "invalidateValue(of:): only rule attributes can be invalidated")
@@ -440,7 +440,7 @@ extension Graph {
         if !wasDirty && (table.state[n] & NodeState.observed != 0) {
             queueNotification(index)
         }
-        propagateDirty(from: index)
+        if !wasDirty || propagatingAlreadyDirty { propagateDirty(from: index) }
         flushNotifications()
     }
 
@@ -460,7 +460,7 @@ extension Graph {
         }
         // An input has no rule to re-run: native keeps its value when asked to invalidate it after `mutateBody` (`api8d`, v=10).
         if invalidating, table.state[Int(attribute.id.index)] & NodeState.isRule != 0 {
-            invalidateRuleValue(attribute.erased)
+            invalidateRuleValue(attribute.erased, propagatingAlreadyDirty: false)
             if evaluatingNode != Graph.noNode {
                 // Readers on the update stack keep this update's value but stay dirty (native parity).
                 for reader in table.outputs[Int(attribute.id.index)]
@@ -784,23 +784,6 @@ extension Graph {
             globalVersion &+= 1
             changeCount &+= 1
             table.versions[n] &+= 1
-        } else {
-            let currentVersion = table.versions[n]
-            table.outputs[n].withUnsafeBufferPointer { dependents in
-                for dependent in dependents {
-                    let dep = Int(dependent)
-                    let depState = table.state[dep]
-                    // A reader that never ran has no value: it must run whatever its inputs did (found by the full-graph fuzzer, seed 1046).
-                    if depState & NodeState.dirty != 0,
-                       depState & NodeState.hasValue != 0,
-                       depState & (NodeState.pending | NodeState.stateful) == 0,
-                       table.inputs[dep].count == 1,
-                       table.inputs[dep][0].source == node,
-                       table.inputs[dep][0].seenVersion == currentVersion {
-                        table.state[dep] = depState & ~NodeState.dirty
-                    }
-                }
-            }
         }
         settleStaysDirty(node)
     }

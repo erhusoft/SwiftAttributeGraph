@@ -1,5 +1,8 @@
 /// Bits of the per-slot state word.
 enum NodeState {
+    /// The main-thread state bit inherited from an upstream node during dirty propagation.
+    static let propagatedMainThread: UInt16 = 1 << 14
+
     /// The node is a rule (it computes its value from other attributes).
     static let isRule: UInt16 = 1 << 0
     /// The node may be out of date: a source changed since it last ran.

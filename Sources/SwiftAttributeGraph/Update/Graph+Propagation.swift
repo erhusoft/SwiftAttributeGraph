@@ -4,6 +4,7 @@ extension Graph {
     /// The traversal is iterative and does not descend through a node that is already dirty: all its readers are
     /// already dirty too, because a node can only be brought up to date after its inputs.
     func propagateDirty(from source: UInt32) {
+        propagateMainThreadState(from: source)
         if hasAnyInvalidationCallback {
             propagateDirtyWithInvalidationCallback(from: source)
             return
@@ -22,6 +23,20 @@ extension Graph {
             dirtyStack.append(dependent)
         }
         drainDirtyStack()
+    }
+
+    /// Propagates only newly inherited state bits; already marked branches need no second walk.
+    private func propagateMainThreadState(from source: UInt32) {
+        guard table.state[Int(source)] & NodeState.propagatedMainThread != 0 ||
+              table.box(at: source).bodyTypeFlags.contains(.mainThread) else { return }
+        var stack = table.outputs[Int(source)]
+        while let node = stack.popLast() {
+            let n = Int(node)
+            if table.state[n] & NodeState.propagatedMainThread != 0 ||
+               table.box(at: node).bodyTypeFlags.contains(.mainThread) { continue }
+            table.state[n] |= NodeState.propagatedMainThread
+            stack.append(contentsOf: table.outputs[n])
+        }
     }
 
     private func propagateDirtyWithInvalidationCallback(from source: UInt32) {
@@ -46,6 +61,7 @@ extension Graph {
             let state = table.state[n]
             if state & NodeState.dirty != 0 { continue }
             table.state[n] = state | NodeState.dirty
+            propagateMainThreadState(from: node)
             let owner = table.owner(at: node)
             if table.flags[n] != 0 { subgraphs.markDirtyFlags(table.flags[n], on: owner) }
             if state & NodeState.observed != 0 { queueNotification(node) }
@@ -92,6 +108,7 @@ extension Graph {
             let state = table.state[n]
             if state & NodeState.dirty != 0 { continue }
             table.state[n] = state | NodeState.dirty
+            propagateMainThreadState(from: node)
             let flags = table.flags[n]
             if flags != 0 { subgraphs.markDirtyFlags(flags, on: table.owner(at: node)) }
             if state & NodeState.observed != 0 { queueNotification(node) }
