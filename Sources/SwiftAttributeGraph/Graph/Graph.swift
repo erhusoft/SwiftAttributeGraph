@@ -219,6 +219,8 @@ public final class Graph {
         assertOwnThread()
         precondition(!isInvalidated, "invalidated graph")
         let owner = parent?.id ?? currentSubgraph
+        // A shared handle keeps no table of subgraphs: the subgraph is made in the primary graph, under the parent given or the current one of the handle.
+        if let primary { return primary.makeSubgraph(parent: Subgraph(id: owner), context: context) }
         precondition(subgraphs.isLive(owner), "makeSubgraph: the parent subgraph was invalidated")
         precondition(!subgraphs.isFalling(index: owner.index), "makeSubgraph: the parent subgraph is being invalidated")
         return Subgraph(id: subgraphs.allocate(parent: owner, context: context?.rawValue))
@@ -246,8 +248,9 @@ public final class Graph {
     /// Runs `body` with `subgraph` as the current one, so the attributes created inside belong to it.
     public func withCurrent<T>(_ subgraph: Subgraph, _ body: () -> T) -> T {
         assertOwnThread()
-        precondition(subgraphs.isLive(subgraph.id), "withCurrent: the subgraph was invalidated")
-        precondition(!subgraphs.isFalling(index: subgraph.id.index), "withCurrent: the subgraph is being invalidated")
+        // A shared handle keeps no table of subgraphs of its own: the primary graph has them.
+        precondition(storageGraph.subgraphs.isLive(subgraph.id), "withCurrent: the subgraph was invalidated")
+        precondition(!storageGraph.subgraphs.isFalling(index: subgraph.id.index), "withCurrent: the subgraph is being invalidated")
         let previous = currentSubgraph
         currentSubgraph = subgraph.id
         let previousVisible = ThreadLocalSubgraph.exchange(subgraph.id.rawValue)
@@ -259,15 +262,15 @@ public final class Graph {
     }
 
     /// Number of live subgraphs, the root included.
-    public var liveSubgraphCount: Int { subgraphs.liveCount }
+    public var liveSubgraphCount: Int { storageGraph.subgraphs.liveCount }
 
     /// Whether the subgraph exists (it was not freed).
-    func isLive(_ subgraph: Subgraph) -> Bool { subgraphs.isLive(subgraph.id) }
+    func isLive(_ subgraph: Subgraph) -> Bool { storageGraph.subgraphs.isLive(subgraph.id) }
 
     /// Whether the subgraph is valid (it is alive and has not been invalidated).
     public func isValid(_ subgraph: Subgraph) -> Bool {
         assertOwnThread()
-        return subgraphs.isLive(subgraph.id) && !subgraphs.isFalling(index: subgraph.id.index)
+        return storageGraph.subgraphs.isLive(subgraph.id) && !storageGraph.subgraphs.isFalling(index: subgraph.id.index)
     }
 
     /// Whether `subgraph` is `other` or an ancestor of `other` in the subgraph DAG (`Subgraph.isAncestor(of:)` in
