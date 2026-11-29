@@ -331,6 +331,11 @@ struct SubgraphTable {
         return result
     }
 
+    /// Removes a cached node before its slot can be reused by another attribute.
+    mutating func remove(member: UInt32, from index: UInt32) {
+        members[Int(index)].removeAll { $0 == member }
+    }
+
     mutating func add(member: UInt32, to id: SubgraphID) { members[Int(id.index)].append(member) }
 
     /// Computes the context-aware invalidation closure from `root`:

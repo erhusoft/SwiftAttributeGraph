@@ -348,6 +348,7 @@ public final class Graph {
         defer {
             deferringSubgraphInvalidationDepth -= 1
             if evaluatingNode == Graph.noNode && !deferredInvalidations.isEmpty { flushDeferredInvalidations() }
+            runCachePass()
         }
         // Native does not go down into a child that lives in another context, nor into what is below it, although `intersects` counts it
         // (`ver16`, seed 5022; `Subgraph::apply`).

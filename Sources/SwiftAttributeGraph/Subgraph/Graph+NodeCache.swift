@@ -288,6 +288,7 @@ extension Graph {
         }
         table.inputs[Int(node)].removeAll(keepingCapacity: false)
         observers[node] = nil
+        subgraphs.remove(member: node, from: table.owner(at: node))
         table.free(index: node)
     }
 

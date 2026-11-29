@@ -235,3 +235,24 @@ Evidencia: `tools/GraphContinuationProbe/Results/Block2-2026-11-29/`. Los primer
 ## Pendientes
 
 Barrido C1 de caché; valueState 25/8/89; doble evaluación mediante indirecto; aristas/diferencia 12; fase de reflexión. Sigue sin confirmarse el supuesto de flags conservados al reciclar subgrafos; faltan fases completas de contextos compartidos y observadores. Este bloque cierra la regla medida de actualización por subgrafo, no el motor entero.
+
+
+## Actualización C1 — 2026-11-29
+
+- Test rojo previo: falla únicamente el caso de flags coincidentes; después de la corrección pasan ambos casos y la limpieza final. Los logs conservan además el fallo intermedio de doble liberación.
+- Suite completa sin paralelismo: **888 debug / 887 release**, cero fallos.
+- Sondas C1, G2 y enlace tardío: **126 observaciones idénticas**, tres repeticiones en ambas configuraciones. C1 aporta 30 observaciones.
+- Campaña completa: **140.000 pares de 40 operaciones**, más **20.000 de 80**. DEFAULT, INDIRECT, RESUMABLE y CANCEL: cero diferencias en ambos rangos/configuraciones. A 80 operaciones solo 4863 y 6786, idénticas a la base.
+- CACHED baja de **6/7 a 4/4** por rango, igual en debug/release. Resueltas **893, 2675, 202210, 202580, 204017**. Restan **1164, 3362, 4057, 4787, 201456, 203523, 203605, 203892**.
+- VALUES: 96/98 debug y 94/86 release, ventana fría de contadores. ALL conserva 4/1. Las **207 diferencias debug y 193 release** producen exactamente la misma traza con `8755b54`: **cero regresiones nuevas**. Las ocho diferencias CACHED también se comprobaron en una campaña dirigida adicional de 20.000 pares; no se suman a la campaña principal.
+- Matrices A/B/C y ver24/25 sin regresiones; ver26 conserva 33/49 y ver33 sus 40 líneas válidas por variante. Se conservan los diagnósticos históricos de atributos destruidos.
+- StressBenchmark, medianas de tres corridas intercaladas: creación **9,65 → 9,70 ms**, liberación **18,01 → 17,87 ms**; dentro del límite de +10 %.
+- SHA-256 de los **242 archivos Sources/Tests** idéntico entre compilaciones y al final.
+
+La primera sonda tocaba una entrada con `cachedValueIfExists` antes del fallo: esa consulta revive la entrada y ocultaba el reciclaje. La sonda final solo consulta después. Los resultados no se presentan como eliminación inmediata de entradas al recorrer.
+
+## Pendientes
+
+Siguiente: reglas valueState **25/8/89**. Después: doble evaluación mediante indirecto cancelado, aristas/diferencia 12 y fase de reflexión. Las ocho diferencias CACHED siguen abiertas; C1 no las resuelve. Sigue sin confirmarse el supuesto de flags conservados en subgrafos reciclados y faltan fases completas de contextos compartidos y observadores.
+
+Evidencia conservada: `tools/GraphContinuationProbe/Results/Block3-2026-11-29/`.
