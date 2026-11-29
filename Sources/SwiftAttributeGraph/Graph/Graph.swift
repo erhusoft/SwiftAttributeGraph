@@ -374,46 +374,60 @@ public final class Graph {
         }
     }
 
-    /// Updates every dirty live attribute in `subgraph` and its valid descendant subgraphs whose flags intersect
-    /// `flags`, visiting attributes and child subgraphs in reverse creation order (`Subgraph.update(flags:)` in native
-    /// AttributeGraph), repeating the walk until a pass updates nothing: attributes with `flags` that become dirty while
-    /// it runs (for example through ``mutateBody(of:as:invalidating:_:)`` from a rule it updates) are updated in the same
-    /// call. The ``isDirty(_:flags:)`` bits are cleared for `subgraph` and its descendants once the walk ends.
+    /// Updates dirty attributes whose flags intersect `flags`, gated by each subgraph's dirty flags.
+    /// Matching flags are cleared before evaluating a subgraph so new invalidations can request another local pass.
+    /// Descendants are scheduled iteratively, in reverse child order, and shared descendants are visited once.
     public func update(_ subgraph: Subgraph, flags: AttributeFlags = .all) {
         assertOwnThread()
         if isValid(subgraph), hasAnyPendingUpdateCallback { flushUpdateCallbackIfReady() }
-        // Native `Subgraph::update` delivers the pending invalidations on every path, also when there is nothing to update.
+        // Native delivers pending invalidations even when there is nothing to update.
         defer { runCachePass() }
         defer { if evaluatingNode == Graph.noNode && !deferredInvalidations.isEmpty { flushDeferredInvalidations() } }
         guard isValid(subgraph), flags.rawValue != 0 else { return }
+        let requested = flags.rawValue
+        let root = Int(subgraph.id.index)
+        guard (subgraphs.dirtyOwnFlags[root] | subgraphs.dirtyDescendantFlags[root]) & requested != 0 else { return }
         withoutUpdate {
-            var updatedAny = true
-            // A node that is still dirty after its update (cancelled, or kept dirty by a body mutation) is not run again by the next pass of this call, as in
-            // native, where each attribute of the subgraph is updated once (`ver39`, 4c: a cancelled rule ran once).
-            var leftDirty = Set<Int>()
-            while updatedAny {
-                updatedAny = false
-                for sgIndex in subgraphs.reverseCreationSubgraphOrder(from: subgraph.id.index) {
-                    let members = subgraphs.members[Int(sgIndex)]
-                    for member in members.reversed() where table.isLive(index: member) {
+            var stack = [subgraph.id]
+            var scheduled: Set<SubgraphID> = [subgraph.id]
+            while let id = stack.popLast() {
+                guard subgraphs.isLive(id), !subgraphs.isFalling(index: id.index) else { continue }
+                let sg = Int(id.index)
+                while subgraphs.isLive(id), !subgraphs.isFalling(index: id.index),
+                      subgraphs.dirtyOwnFlags[sg] & requested != 0 {
+                    subgraphs.dirtyOwnFlags[sg] &= ~requested
+                    // Capture the dirty candidates before running any rule. IDs protect against slot reuse.
+                    let candidates = subgraphs.members[sg].reversed().compactMap { member -> AttributeID? in
                         let m = Int(member)
-                        if (table.flags[m] & flags.rawValue) != 0 && (table.state[m] & NodeState.dirty) != 0 && !leftDirty.contains(m) {
-                            update(member)
-                            // A node that is still dirty (cancelled, or kept dirty by a body mutation) must not
-                            // make the walk repeat forever.
-                            if table.state[m] & NodeState.dirty == 0 { updatedAny = true } else { leftDirty.insert(m) }
+                        guard table.isLive(index: member), table.flags[m] & requested != 0,
+                              table.state[m] & NodeState.dirty != 0 else { return nil }
+                        return AttributeID(index: member, generation: table.generations[m])
+                    }
+                    for candidate in candidates {
+                        guard subgraphs.isLive(id), !subgraphs.isFalling(index: id.index) else { break }
+                        if table.isLive(candidate), table.state[Int(candidate.index)] & NodeState.dirty != 0 {
+                            update(candidate.index)
                         }
                     }
-                    // Native `Subgraph::update` delivers the pending invalidations after each subgraph it processes, not only at the end
-                    // (decompiled 15.8.3; fuzzer seed 4083).
+                }
+                guard subgraphs.isLive(id), !subgraphs.isFalling(index: id.index) else {
                     if !deferredInvalidations.isEmpty { flushDeferredInvalidations() }
+                    continue
                 }
-            }
-            // Cleared only after the last pass: what became dirty during the walk was updated in this same call.
-            if subgraphs.isLive(subgraph.id) {
-                for sgIndex in subgraphs.reverseCreationSubgraphOrder(from: subgraph.id.index) {
-                    subgraphs.clearDirtyFlags(flags.rawValue, on: sgIndex)
+                if subgraphs.dirtyDescendantFlags[sg] & requested != 0 {
+                    subgraphs.dirtyDescendantFlags[sg] &= ~requested
+                    for child in subgraphs.children(of: id.index) {
+                        let c = Int(child)
+                        let childID = subgraphs.id(at: child)
+                        if !subgraphs.isFalling(index: child),
+                           (subgraphs.dirtyOwnFlags[c] | subgraphs.dirtyDescendantFlags[c]) & requested != 0,
+                           scheduled.insert(childID).inserted {
+                            stack.append(childID)
+                        }
+                    }
                 }
+                // Preserve native delivery after every processed subgraph (fuzzer seed 4083).
+                if !deferredInvalidations.isEmpty { flushDeferredInvalidations() }
             }
         }
     }

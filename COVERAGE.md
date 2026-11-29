@@ -217,3 +217,21 @@ pendientes de revisión; estas correcciones no cierran toda el área.
 Método, trazas, fuentes conservadas, hashes y pendientes concretos:
 `docs/AttributeGraph/CONTINUACION-GPT-BLOQUE1.md` y
 `tools/GraphContinuationProbe/Results/Block1-2026-11-28/` en el SDK.
+
+
+## Actualización de subgrafos — 2026-11-29
+
+- Pruebas nuevas rojas sobre `0c7b23d`: nueve aserciones fallidas; verdes después. Incluyen 20.000 niveles.
+- Suite completa sin paralelismo: **887 debug / 886 release**, cero fallos.
+- Oráculo G2 y enlace tardío: **96/96 observaciones**, tres repeticiones por configuración.
+- Fuzzer: **140.000 pares de 40 operaciones** y **20.000 de 80**, proceso por semilla. DEFAULT, INDIRECT, RESUMABLE y CANCEL: cero diferencias en ambos rangos y configuraciones.
+- CACHED: 6/7 por rango; ALL: 4/1. VALUES: 104/102 debug y 93/88 release, ventana fría nativa. Las **423 diferencias** de 40 operaciones tienen exactamente la misma traza con el motor anterior; cero regresiones nuevas. A 80 operaciones solo 4863 y 6786, también idénticas al anterior.
+- Matrices A/B/C y ver24/25 conservan sus resultados; ver26 conserva 33/49 y sus 16 diferencias; ver33 conserva las 40 líneas válidas por variante, con diagnóstico separado de atributos destruidos.
+- Medianas de tres benchmarks intercalados: creación **8,57 → 8,50 ms**, liberación **16,56 → 16,56 ms**. Ambas cumplen el límite de +10 %.
+- Los 241 archivos de Sources/Tests coinciden por SHA-256 entre compilaciones y al final.
+
+Evidencia: `tools/GraphContinuationProbe/Results/Block2-2026-11-29/`. Los primeros logs rojos contienen además dos fallos de limpieza del fixture compartido; el log `red-correct-fixture.log` usa el fixture corregido contra el commit anterior y conserva solo las nueve aserciones pertinentes.
+
+## Pendientes
+
+Barrido C1 de caché; valueState 25/8/89; doble evaluación mediante indirecto; aristas/diferencia 12; fase de reflexión. Sigue sin confirmarse el supuesto de flags conservados al reciclar subgrafos; faltan fases completas de contextos compartidos y observadores. Este bloque cierra la regla medida de actualización por subgrafo, no el motor entero.

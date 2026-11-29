@@ -200,6 +200,11 @@ struct SubgraphTable {
         parents[c].append(parent)
         positionInParents[c].append(pos)
         addFlagSummary(flagSummary[c], on: parent)
+        let dirty = dirtyOwnFlags[c] | dirtyDescendantFlags[c]
+        if dirtyDescendantFlags[p] & dirty != dirty {
+            dirtyDescendantFlags[p] |= dirty
+            propagateDirtyFlags(dirtyOwnFlags[p] | dirtyDescendantFlags[p], from: parent)
+        }
     }
 
     /// Reserves `size` bytes with the given alignment in the pages of subgraph `index` and returns the number of the page they landed in.
@@ -419,7 +424,11 @@ struct SubgraphTable {
         if (dirtyOwnFlags[start] & flags) == flags { return }
         dirtyOwnFlags[start] |= flags
 
-        var queue = parents[start]
+        propagateDirtyFlags(flags, from: sgIndex)
+    }
+
+    private mutating func propagateDirtyFlags(_ flags: UInt8, from sgIndex: UInt32) {
+        var queue = parents[Int(sgIndex)]
         var head = 0
         while head < queue.count {
             let p = Int(queue[head])
