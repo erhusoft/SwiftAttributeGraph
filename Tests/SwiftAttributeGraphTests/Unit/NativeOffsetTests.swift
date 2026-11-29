@@ -178,3 +178,50 @@ import Testing
         _ = b
     }
 }
+
+/// `ver42` (Bloque 3, G.1) on native 15.8.3: the first `cachedValue` of a subgraph takes 320 bytes of its page for the structure of the cache, besides the node
+/// of the entry; the next keys take only their nodes.
+@Suite struct CachePageSpaceTests {
+    struct Keyed: Rule, Hashable {
+        let key: Int
+        var value: Int { key }
+    }
+
+    @Test func theFirstCachedValueOfASubgraphTakesTheCacheStructureOfThePage() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        func input() -> UInt32 { graph.nativeOffset(of: graph.withCurrent(sg) { Attribute(value: 0) }.erased) }
+        #expect(input() == 536)
+        _ = graph.withCurrent(sg) { Keyed(key: 1).cachedValue(owner: nil) }
+        #expect(input() == 944)
+    }
+
+    @Test func eachFurtherKeyTakesOnlyItsOwnNode() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        func input() -> UInt32 { graph.nativeOffset(of: graph.withCurrent(sg) { Attribute(value: 0) }.erased) }
+        _ = input()
+        _ = graph.withCurrent(sg) { Keyed(key: 1).cachedValue(owner: nil) }
+        _ = graph.withCurrent(sg) { Keyed(key: 2).cachedValue(owner: nil) }
+        #expect(input() == 992)
+    }
+}
+
+/// `ver42` (Bloque 3, B.3): `removeObserver` of a subgraph takes the last observer into the freed place (swap with last), so the observers that stay fire in
+/// that order when the subgraph is invalidated.
+@Suite struct SubgraphObserverRemovalOrderTests {
+    private func fired(removing index: Int?) -> [Int] {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        var log: [Int] = []
+        var ids: [ObserverID] = []
+        for n in 1...3 { ids.append(sg.addObserver { log.append(n) }) }
+        if let index { sg.removeObserver(ids[index]) }
+        sg.invalidate()
+        return log
+    }
+
+    @Test func withNothingRemovedTheyFireInOrder() { #expect(fired(removing: nil) == [1, 2, 3]) }
+    @Test func removingTheFirstMovesTheLastIntoItsPlace() { #expect(fired(removing: 0) == [3, 2]) }
+    @Test func removingTheMiddleOrTheLastKeepsTheOthersInOrder() {
+        #expect(fired(removing: 1) == [1, 3])
+        #expect(fired(removing: 2) == [1, 2])
+    }
+}

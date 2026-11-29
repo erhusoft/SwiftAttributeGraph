@@ -82,7 +82,11 @@ extension Subgraph {
     public func removeObserver(_ id: ObserverID) {
         let graph = owningGraph()
         guard graph.subgraphs.isLive(self.id) else { return }
-        graph.subgraphObservers[self.id.index]?.removeAll { $0.id == id }
+        // Native takes the last observer into the freed place (swap with last), so the order in which the rest fire changes (`ver42`, B.3).
+        if let k = graph.subgraphObservers[self.id.index]?.firstIndex(where: { $0.id == id }) {
+            graph.subgraphObservers[self.id.index]!.swapAt(k, graph.subgraphObservers[self.id.index]!.count - 1)
+            graph.subgraphObservers[self.id.index]!.removeLast()
+        }
         if graph.subgraphObservers[self.id.index]?.isEmpty ?? false { graph.subgraphObservers[self.id.index] = nil }
     }
 }

@@ -241,6 +241,10 @@ extension Graph {
             freeCachedNode(recycled)
         }
 
+        // The first entry of the cache of a subgraph takes 320 bytes of its page for the structure of the cache (`ver42`, G.1); the nodes of the keys take theirs.
+        if nodeCaches[ownerSubgraph.id.index] == nil {
+            _ = subgraphs.allocateInZone(of: ownerSubgraph.id.index, size: 320, alignment: 8)
+        }
         let attribute = withCurrent(ownerSubgraph) { create() }
         let idx = Int(attribute.id.index)
         table.state[idx] |= NodeState.cached
