@@ -65,6 +65,9 @@ extension Graph {
     /// `docs/AUDITORIA-PARIDAD-MOTOR.md`.
     public func counter(for query: CounterQueryType) -> UInt64 {
         assertOwnThread()
+        if primary != nil {
+            return currentContext.counter(for: query)
+        }
         switch query {
         case .nodes: return UInt64(table.liveCount - table.liveIndirectCount)
         case .transactions: return transactionCount

@@ -21,6 +21,8 @@
 
     /// Whether this is an offset attribute (`unsafeOffset`), which native does not count as a direct attribute.
     var isOffsetAttribute: Bool { false }
+    /// The source of an offset represented by an internal projection rule.
+    var offsetSource: AttributeID? { nil }
 
     /// The size and alignment of what native stores in the node after its header: the body of a rule, the value of an input. Only used to
     /// place the node in a page of its subgraph (`Graph.pageOfNewNode`); a node with no body counts as empty.
@@ -210,6 +212,7 @@ final class StatefulRuleNode<R: StatefulRule>: TypedNode<R.Value> {
     override var bodyType: Any.Type { R.self }
     override var bodyPointer: UnsafeRawPointer { withUnsafeMutablePointer(to: &rule) { UnsafeRawPointer($0) } }
     override var isOffsetAttribute: Bool { rule is OffsetProjectionRule }
+    override var offsetSource: AttributeID? { (rule as? any OffsetProjectionRule)?.offsetSource }
 
     init(rule: R, type: NodeType<R.Value>) {
         self.rule = rule

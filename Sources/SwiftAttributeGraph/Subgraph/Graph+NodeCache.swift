@@ -142,7 +142,7 @@ extension Graph {
     /// If a batch or rule evaluation is currently active, delivery is deferred until the outermost scope completes.
     public func setUpdateCallback(_ callback: (() -> Void)?) {
         assertOwnThread()
-        defaultUpdateContext.setUpdateCallback(callback)
+        currentContext.setUpdateCallback(callback)
     }
 
     /// Marks the graph's default context as needing an update without invoking the callback immediately;
@@ -150,7 +150,7 @@ extension Graph {
     /// (matching `AGGraphSetNeedsUpdate`).
     public func setNeedsUpdate() {
         assertOwnThread()
-        defaultUpdateContext.setNeedsUpdate()
+        currentContext.setNeedsUpdate()
     }
 
     /// Whether any live update context is waiting to fire its callback (O(1) cached flag).
@@ -169,10 +169,14 @@ extension Graph {
         var iterations = 0
         let maxIterations = 1024
         while batchDepth == 0 && evaluatingNode == Graph.noNode && !isInvalidating {
+            // Graph::call_update clears the graph request before draining contexts; Context::call_update clears its
+            // request even when no callback is installed. Requests made by callbacks are handled by the next pass.
+            needsUpdateFlag = false
             var firedAny = false
             for entry in updateContexts {
                 guard let ctx = entry.value, !ctx.isInvalidated, ctx.needsUpdate else { continue }
                 ctx.needsUpdate = false
+                ctx.counterNeedsUpdate = false
                 firedAny = true
                 ctx.updateCallback?()
             }

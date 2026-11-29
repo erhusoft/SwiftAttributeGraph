@@ -5,7 +5,7 @@ still open or was never measured. It is a status report, not a promise: where pa
 
 - **Reference:** the `AttributeGraph.framework` that ships with **macOS 15.8.3** (build 24H241, Apple Silicon). It is the only reference used for
   measurements. APIs that exist only in a newer SDK are out of scope (see [Out of scope](#out-of-scope)).
-- **Last verified:** 2026-11-27, on macOS arm64.
+- **Last verified:** 2026-11-27 para la campaña histórica; actualización de contadores y contextos del 2026-11-28 al final. macOS arm64.
 
 ## How parity is established
 
@@ -28,7 +28,7 @@ Every row below carries one of these evidence levels:
 |---|---|
 | Oracle scenarios (211) | **All 211 identical**; stable over 3 repeats, debug and release |
 | Differential fuzzer of the whole graph (subgraphs, attributes, rules, flags, invalidations, deferrals; 2 contexts) | **Flags off: 0 differences in 140,000 sequences of 40 operations** (debug and release, two ranges); at 80 operations 2 in 10,000 (seeds 4863 and 6786, difference 12). **Extension phases** (5,000 seeds from 0 and from 200000, 40 operations): indirect and offset attributes 0 and 0, cancellation 0 and 0, resumable rules 0 and 0, values other than integers 0 in a continuous run (1 to 4 in the cold window at the start of a process, difference 14), cached values 6 and 5, all phases together 4 and 0. Confirmed by a second run on commit `fc39a9e` (engine of `d36b009`); cached values and the all-phases run only have the differences listed in *Not measured or pending* |
-| Engine unit tests | 872 tests, including performance and stack-depth tests |
+| Engine unit tests | 883 pruebas en debug y 882 en release sin paralelismo; incluidas profundidad y rendimiento. Ver actualización del 2026-11-28 al final |
 | Public declarations of the native Swift interface | **Compile audit** (automated since 2026-11-28 by `tools/Scripts/audit_api.py` of the SDK, which writes `docs/AttributeGraph/AUDITORIA-API-CONTRA-INTERFACE.md`): 177 of 188 function and property references resolve against the engine (176 plainly, and `Attribute.validate`, which the script reports as a signature mismatch and which comes from how it assigns the native declaration to a type). The other 11 are out of scope (see [Out of scope](#out-of-scope)) |
 
 How the API count was made: a Swift file with one reference per function and property of the native Swift interface (with its argument labels) is
@@ -159,3 +159,61 @@ The engine's own checks run with:
 swift test                                              # full suite, debug
 swift test -c release -Xswiftc -enable-testing --filter Depth   # stack-depth contract in release
 ```
+
+## Verificación adicional del relevo GPT — 2026-11-28
+
+Base `0992676`, rama `gpt/continuacion`. Esta actualización no reejecuta ni amplía por suposición
+las 211 trazas históricas: verifica las correcciones siguientes con escenarios dedicados y con
+regresión diferencial contra el motor anterior.
+
+- `Graph(shared:)` informa su `contextID` propio y los contadores `updates` y `transactions` del
+  grafo primario. `setNeedsUpdate` y el registro de callbacks usan el contexto del asa.
+- `call_update` limpia la solicitud global y la de cada contexto antes de entregar el callback.
+  `Subgraph.update` lo entrega antes de seleccionar atributos, incluso sin flags coincidentes.
+- Un offset de un input no suma actualizaciones ni transacciones; el offset de una regla cuenta
+  solo la fuente. La resolución de sus orígenes es iterativa, con prueba de 20.000 offsets.
+- Ocho escenarios, tres repeticiones, debug y release: **48 pares nativo/motor idénticos**.
+  El UUID del framework cargado coincide con el binario desensamblado:
+  `B8871E2F-044F-31C5-944E-9655E0979E9A`.
+- Suite completa: **883 pruebas en debug y 882 en release sin paralelismo, 0 fallos**. La primera
+  ejecución paralela de release superó cuatro límites de tiempo; no se cambiaron límites ni
+  expectativas para la ejecución completa sin paralelismo.
+- Regresión de creación y liberación de 10.000 subgrafos frente a `0992676`, mediana de tres:
+  **9,44 → 9,20 ms** y **18,39 → 18,08 ms**, dentro del límite de +10 %.
+- Matrices A/B/C: **192/192** (88 retornos y 104 terminaciones en ambos lados), **80/80**, **135/135**;
+  ver24 **25/25**, ver25 **129/129**, ver26 **33/49** (las 16 diferencias históricas de páginas),
+  ver33 **40/40 líneas válidas por variante**, excluyendo la consulta a un atributo destruido.
+
+Campaña nueva: **140.000 pares con límite de 40 operaciones**, siete fases, dos rangos y dos
+configuraciones. Otros **20.000 pares de 80 operaciones** conservan solo 4863 y 6786.
+
+| Fase | Debug 0–4999 | Debug 200000–204999 | Release 0–4999 | Release 200000–204999 |
+|---|---:|---:|---:|---:|
+| DEFAULT | 0 | 0 | 0 | 0 |
+| INDIRECT | 0 | 0 | 0 | 0 |
+| VALUES | 102 | 97 | 91 | 88 |
+| RESUMABLE | 0 | 0 | 0 | 0 |
+| CANCEL | 0 | 0 | 0 | 0 |
+| CACHED | 6 | 7 | 6 | 7 |
+| ALL | 4 | 1 | 4 | 1 |
+
+Se ejecutó **un proceso por semilla**. Los scripts históricos conservados usaban bloques de 200 o
+250 y reiniciaban después de un aborto: la ventana fría de comparación vuelve a abrirse mucho
+más a menudo en este modo. Las cifras de VALUES no son directamente comparables con la lista
+histórica de una o dos semillas. En la campaña nueva sus diferencias son solo de contadores de
+evaluación. ALL añade 202162 por ese mismo patrón (`out=3`, distinto `ec`).
+
+Las **217 diferencias de debug y 197 de release** se contrastaron con `0992676` usando la misma
+traza nativa guardada: **las 414 trazas del motor anterior y del nuevo son idénticas; 0 regresiones
+nuevas**. CACHED sigue limitado a las 13 semillas del relevo. No se convirtieron esas diferencias
+conocidas en afirmaciones de paridad.
+
+La hipótesis del relevo de conservar `_dirty_flags` al reciclar un subgrafo no se implementó:
+las sondas de creación tras invalidación explícita o liberación devuelven un subgrafo limpio y
+el constructor nativo limpia ese campo. Falta el escenario de una ruta distinta de reciclado.
+Los otros métodos de asas compartidas y el setter mutating de `IndirectAttribute.source` siguen
+pendientes de revisión; estas correcciones no cierran toda el área.
+
+Método, trazas, fuentes conservadas, hashes y pendientes concretos:
+`docs/AttributeGraph/CONTINUACION-GPT-BLOQUE1.md` y
+`tools/GraphContinuationProbe/Results/Block1-2026-11-28/` en el SDK.

@@ -381,6 +381,7 @@ public final class Graph {
     /// call. The ``isDirty(_:flags:)`` bits are cleared for `subgraph` and its descendants once the walk ends.
     public func update(_ subgraph: Subgraph, flags: AttributeFlags = .all) {
         assertOwnThread()
+        if isValid(subgraph), hasAnyPendingUpdateCallback { flushUpdateCallbackIfReady() }
         // Native `Subgraph::update` delivers the pending invalidations on every path, also when there is nothing to update.
         defer { runCachePass() }
         defer { if evaluatingNode == Graph.noNode && !deferredInvalidations.isEmpty { flushDeferredInvalidations() } }

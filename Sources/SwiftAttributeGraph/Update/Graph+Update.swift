@@ -82,7 +82,7 @@ extension Graph {
         let state = table.state[n]
         if state & NodeState.indirect != 0 { return nil }
         // Native drains the update callbacks only when a rule is read, never an input [O].
-        if hasAnyPendingUpdateCallback, state & NodeState.isRule != 0 {
+        if hasAnyPendingUpdateCallback, isCountedRule(index) {
             flushUpdateCallbackIfReady()
         }
         return beginValidatedRuleRead(index: index, n: n)
@@ -117,7 +117,7 @@ extension Graph {
     func beginValidatedRuleRead(index: UInt32, n: Int) -> NodeBox {
         readEpoch &+= 1
         let state = table.state[n]
-        if frames.isEmpty && state & NodeState.isRule != 0 {
+        if frames.isEmpty && isCountedRule(index) {
             transactionCount &+= 1
             if needsUpdateFlag { clearNeedsUpdateFlags() }
         }
@@ -139,6 +139,13 @@ extension Graph {
         }
         if evaluatingNode != Graph.noNode { recordRead(of: index) }
         return table.box(at: index)
+    }
+
+    /// Offset projections are transparent to native graph counters: only their ultimate source can start a transaction.
+    func isCountedRule(_ index: UInt32) -> Bool {
+        var node = index
+        while let source = table.box(at: node).offsetSource { node = source.index }
+        return table.state[Int(node)] & NodeState.isRule != 0
     }
 
     /// Takes the value out of the box that ``beginRead(_:)`` or ``beginRuleRead(_:)`` returned and ends the read.
@@ -582,7 +589,9 @@ extension Graph {
         let base = frames.count
         // An indirect attribute is transparent: the update it starts is counted when it reaches its first rule.
         if base == 0 {
-            if table.state[Int(root)] & NodeState.indirect != 0 { countsUpdateOnNextRule = true } else { updateCount &+= 1 }
+            if table.state[Int(root)] & NodeState.indirect != 0 || table.box(at: root).isOffsetAttribute {
+                countsUpdateOnNextRule = true
+            } else { updateCount &+= 1 }
         }
         defer {
             countsUpdateOnNextRule = false
@@ -704,7 +713,7 @@ extension Graph {
                      "cycle detected: an attribute depends on itself through its own rule")
         table.state[n] |= NodeState.evaluating
         // A node without a value that is first evaluated inside another update counts as one more update.
-        if table.state[n] & NodeState.indirect == 0 {
+        if table.state[n] & NodeState.indirect == 0 && !table.box(at: node).isOffsetAttribute {
             if countsUpdateOnNextRule {
                 countsUpdateOnNextRule = false
                 updateCount &+= 1

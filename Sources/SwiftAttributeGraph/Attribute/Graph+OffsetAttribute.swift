@@ -1,5 +1,7 @@
 /// Marks the rules that stand for offset attributes, which native does not count as direct attributes.
-protocol OffsetProjectionRule {}
+protocol OffsetProjectionRule {
+    var offsetSource: AttributeID { get }
+}
 
 private struct ProjectedRule<Source, Projected>: StatefulRule, OffsetProjectionRule {
     typealias Value = Projected
@@ -7,6 +9,7 @@ private struct ProjectedRule<Source, Projected>: StatefulRule, OffsetProjectionR
     let source: Attribute<Source>
     let project: (Source) -> Projected
     let isEqual: (Projected, Projected) -> Bool
+    var offsetSource: AttributeID { source.id }
 
     mutating func updateValue() {
         let next = project(source.value)
