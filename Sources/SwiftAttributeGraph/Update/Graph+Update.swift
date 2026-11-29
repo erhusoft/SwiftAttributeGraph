@@ -217,7 +217,8 @@ extension Graph {
         // and the reader records a single dependency edge on the indirect attribute itself.
         if table.state[n] & NodeState.indirect != 0 {
             readEpoch &+= 1
-            if table.state[n] & NodeState.dirty != 0 {
+            let updatedIndirect = table.state[n] & NodeState.dirty != 0
+            if updatedIndirect {
                 precondition(!isResumingStep, "a resumable rule must poll a dirty input and return needsInput")
                 update(index)
             }
@@ -236,7 +237,7 @@ extension Graph {
                 }
                 return result
             }
-            if table.state[Int(resolved.id.index)] & NodeState.dirty != 0 {
+            if !updatedIndirect, table.state[Int(resolved.id.index)] & NodeState.dirty != 0 {
                 precondition(!isResumingStep, "a resumable rule must poll a dirty input and return needsInput")
                 update(resolved.id.index)
             }
