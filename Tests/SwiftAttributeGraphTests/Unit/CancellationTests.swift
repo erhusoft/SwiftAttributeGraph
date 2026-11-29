@@ -356,4 +356,32 @@ struct CancellationOfARuleThatReadInputsTests {
         _ = graph.value(of: rule)
         #expect(runs == 2)
     }
+
+    @Test func cancelledRuleReadThroughIndirectAttributeDoesNotRetryInSameRead() {
+        let graph = Graph()
+        let scope = Subgraph(graph: graph)
+        let input = scope.apply { Attribute(value: 10) }
+        var runs = 0
+        var shouldCancel = false
+
+        let trackedRule = graph.makeRule {
+            runs += 1
+            let value = input.value
+            if shouldCancel {
+                graph.cancelUpdate()
+            }
+            return value &+ runs
+        }
+        let indirect = scope.apply { IndirectAttribute(source: trackedRule) }
+
+        #expect(indirect.value == 11)
+        #expect(runs == 1)
+
+        graph.setValue(11, for: input)
+        shouldCancel = true
+        #expect(indirect.value == 13)
+        #expect(runs == 2)
+        #expect(trackedRule.valueState.rawValue == 89)
+        scope.invalidate()
+    }
 }
