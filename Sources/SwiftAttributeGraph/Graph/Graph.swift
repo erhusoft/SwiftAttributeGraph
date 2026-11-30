@@ -209,8 +209,9 @@ public final class Graph {
     public func context(of subgraph: Subgraph) -> SubgraphContext {
         assertOwnThread()
         precondition(!isInvalidated, "invalidated graph")
-        precondition(subgraphs.isLive(subgraph.id), "context(of:): the subgraph was invalidated")
-        return SubgraphContext(rawValue: subgraphs.context(of: subgraph.id.index))
+        let owner = storageGraph
+        precondition(owner.subgraphs.isLive(subgraph.id), "context(of:): the subgraph was invalidated")
+        return SubgraphContext(rawValue: owner.subgraphs.context(of: subgraph.id.index))
     }
 
     /// Creates a subgraph as a child of `parent` (by default the current subgraph). Attributes created while it is
@@ -278,7 +279,7 @@ public final class Graph {
     public func isAncestor(_ subgraph: Subgraph, of other: Subgraph) -> Bool {
         assertOwnThread()
         guard isValid(subgraph), isValid(other) else { return false }
-        return subgraphs.isAncestor(subgraph.id.index, of: other.id.index)
+        return storageGraph.subgraphs.isAncestor(subgraph.id.index, of: other.id.index)
     }
 
     /// Returns the caller-defined ``AttributeFlags`` attached to `attribute` (default `[]`).

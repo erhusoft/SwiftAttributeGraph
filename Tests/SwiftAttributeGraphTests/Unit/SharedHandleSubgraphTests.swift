@@ -28,4 +28,14 @@ import Testing
         #expect(!g2.isValid(child))
         #expect(!g2.isValid(parent))
     }
+
+    @Test func sharedHandleReadsSubgraphContextAndAncestry() {
+        let primary = Graph()
+        let shared = Graph(shared: primary)
+        let parent = shared.makeSubgraph()
+        let child = shared.makeSubgraph(parent: parent)
+        #expect(shared.context(of: parent) == primary.context(of: parent))
+        #expect(shared.isAncestor(parent, of: child))
+        #expect(!shared.isAncestor(child, of: parent))
+    }
 }
