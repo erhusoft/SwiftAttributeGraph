@@ -19,11 +19,13 @@ extension Attribute {
         return current.graph
     }
 
-    /// An input holding `value`, made in the current subgraph (`Attribute.init(value:)` in native AttributeGraph). Its body is `External<Value>`,
-    /// which compares its values as `equatableAlways`. Stops the program when no subgraph is current.
+    /// An input holding `value`, made in the current subgraph (`Attribute.init(value:)` in native AttributeGraph). Its body is `External<Value>`.
+    /// A write compares the bytes of the value (`bitwise`), measured on macOS 15.8.3 for `Double` (negative zero), `Array`,
+    /// `String` with its own buffer and a struct with its own `==` (see `docs/AttributeGraph/HALLAZGOS-VALUES.md`, sections 12 to 19).
+    /// Stops the program when no subgraph is current.
     public init(value: Value) {
         let graph = Attribute.graphOfTheCurrentSubgraph(creating: External<Value>.self)
-        self = graph.makeInput(value, comparison: .comparison(.equatableAlways))
+        self = graph.makeInput(value, comparison: .comparison(.bitwise))
     }
 
     /// An input that has no value yet, made in the current subgraph (`Attribute.init(type:)` in native AttributeGraph). Its value state is
