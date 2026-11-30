@@ -7,8 +7,16 @@ import Testing
 ///     swift test -c release -Xswiftc -enable-testing --filter HotReadPerformance
 ///
 /// Creation is outside the timed part: only warm reads are measured.
+///
+/// Gate: release only, 10 million warm reads, median of 15 runs. Measured on macOS 15.8.3 (build 24H241),
+/// Apple Silicon: about 145 ms per test (141 to 146 ms over four runs, roughly 14.1 to 14.6 ns per read).
+/// The limit is that baseline plus 5 %. If the machine changes, measure again and update the baseline
+/// here; do not relax the limit without a measurement.
 @Suite(.serialized) struct HotReadPerformanceTests {
-    private static func median(runs: Int = 7, _ body: () -> Void) -> Double {
+    /// Baseline in milliseconds for 10 million warm reads on the reference machine (see the suite comment).
+    private static let baselineMilliseconds = 145.0
+    private static let limitMilliseconds = baselineMilliseconds * 1.05
+    private static func median(runs: Int = 15, _ body: () -> Void) -> Double {
         var samples: [Double] = []
         let clock = ContinuousClock()
         for _ in 0..<runs {
@@ -28,7 +36,7 @@ import Testing
         }
         print("PERF hot input reads: \(ms) ms for 10M reads (checksum \(checksum & 1))")
         #if !DEBUG
-        #expect(ms < 5_000)
+        #expect(ms < Self.limitMilliseconds)
         #endif
     }
 
@@ -43,7 +51,7 @@ import Testing
         }
         print("PERF hot rule reads: \(ms) ms for 10M reads (checksum \(checksum & 1))")
         #if !DEBUG
-        #expect(ms < 5_000)
+        #expect(ms < Self.limitMilliseconds)
         #endif
     }
 }
