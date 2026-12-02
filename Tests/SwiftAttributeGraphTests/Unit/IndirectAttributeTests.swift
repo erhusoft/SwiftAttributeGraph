@@ -64,6 +64,42 @@ struct IndirectAttributeTests {
     }
 
     @Test
+    func resetSourceAfterInitialSourceSubgraphInvalidationClearsToNilAndMatchesNative() {
+        let graph = Graph()
+        let s1 = Subgraph(graph: graph)
+        let s2 = Subgraph(graph: graph)
+        let s3 = Subgraph(graph: graph)
+        let src1 = s1.apply { Attribute(value: 10) }
+        let src2 = s2.apply { Attribute(value: 20) }
+        let src3 = s2.apply { Attribute(value: 30) }
+        var runs = 0
+        var (indirect, reader) = s3.apply { () -> (IndirectAttribute<Int>, Attribute<Int>) in
+            let ind = IndirectAttribute(source: src1)
+            let r = graph.makeRule { () -> Int in
+                runs += 1
+                return ind.value + 1
+            }
+            return (ind, r)
+        }
+
+        indirect.source = src2
+        #expect(reader.value == 21)
+        #expect(runs == 1)
+
+        s1.invalidate()
+        indirect.resetSource()
+
+        #expect(indirect.source.id == AttributeID.nil)
+        #expect(reader.valueState.contains(.dirty))
+        #expect(reader.value == 21)
+        #expect(runs == 1)
+
+        indirect.source = src3
+        #expect(reader.value == 31)
+        #expect(runs == 2)
+    }
+
+    @Test
     func indirectAttributeDependency() {
         let graph = Graph()
         let source = graph.makeInput(1)

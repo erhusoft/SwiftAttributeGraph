@@ -734,7 +734,7 @@ extension Graph {
             }
 
             if s.table.state[n] & NodeState.indirect != 0 {
-                if let box = s.table.box(at: node) as? AnyIndirectNode {
+                if let box = s.table.box(at: node) as? AnyIndirectNode, s.table.isLive(box.source) {
                     let src = Int(box.source.index)
                     if s.table.state[src] & NodeState.dirty != 0 {
                         s.frames[top].next = Int32(s.table.inputs[n].count)

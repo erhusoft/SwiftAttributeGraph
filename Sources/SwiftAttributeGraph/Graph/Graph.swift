@@ -750,18 +750,34 @@ public final class Graph {
         flushNotifications()
     }
 
-    /// Resets `indirect` back to the initial source attribute it was created with (matching
-    /// `IndirectAttribute.resetSource()` in native AttributeGraph).
+    /// Resets `indirect` back to the initial source attribute it was created with, or to `AttributeID.nil` if the
+    /// initial source is no longer live (matching `IndirectAttribute.resetSource()` / `AG::Graph::indirect_attribute_reset`
+    /// in native AttributeGraph).
     public func resetSource<Value>(for indirect: Attribute<Value>) {
         assertOwnThread()
         precondition(table.isLive(indirect.id), "resetSource(for:): the indirect attribute is dead")
         let index = indirect.id.index
         precondition(offsetFieldReaders[index] == nil,
                      "resetSource(for:): cannot reset an offset-field attribute")
-        precondition(table.state[Int(index)] & NodeState.indirect != 0,
+        let n = Int(index)
+        precondition(table.state[n] & NodeState.indirect != 0,
                      "resetSource(for:): the attribute is not an indirect attribute")
         let box = table.box(at: index) as! IndirectNode<Value>
-        setSource(Attribute(id: box.initialSource), for: indirect)
+        if table.isLive(box.initialSource) {
+            setSource(Attribute(id: box.initialSource), for: indirect)
+            return
+        }
+        box.source = AttributeID.nil
+        box.sourceSeenVersion = 0
+        box.sourceRedirected = false
+        rebuildIndirectEdges(for: index)
+        if offsetIndirects[index] == nil {
+            indirectsWithOffsetInChain.remove(index)
+        }
+        table.state[n] |= NodeState.dirty
+        if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
+        propagateDirty(from: index)
+        flushNotifications()
     }
 
     /// Returns the optional producer dependency attached to `indirect` (`IndirectAttribute.dependency` in native
@@ -808,9 +824,9 @@ public final class Graph {
         box.dependency = dependency?.id
         rebuildIndirectEdges(for: index)
 
-        let s = Int(box.source.index)
+        let srcDirty = table.isLive(box.source) && table.state[Int(box.source.index)] & NodeState.dirty != 0
         let depDirty = box.dependency.map { table.isLive($0) && table.state[Int($0.index)] & NodeState.dirty != 0 } ?? false
-        if table.state[s] & NodeState.dirty != 0 || depDirty {
+        if srcDirty || depDirty {
             if table.state[n] & NodeState.dirty == 0 {
                 table.state[n] |= NodeState.dirty
                 if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
