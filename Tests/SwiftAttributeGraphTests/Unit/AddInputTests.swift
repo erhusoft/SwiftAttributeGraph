@@ -52,4 +52,113 @@ import Testing
         _ = graph.value(of: rule)
         #expect(runs == 2)
     }
+
+    @Test func addInputAcrossSharedGraphsPropagatesDirtyAndInvalidationCallback() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let source = s1.apply { Attribute(value: 10) }
+        var runs = 0
+        let r2 = s2.apply { g2.makeRule { runs += 1; return runs * 10 } }
+        let r3 = s2.apply { g2.makeRule { r2.value + 1 } }
+
+        var invCalls = 0
+        var invMatchedSource = false
+        g2.onInvalidation { attr in
+            invCalls += 1
+            invMatchedSource = (attr == source.erased)
+        }
+
+        #expect(r3.value == 11)
+        #expect(runs == 1)
+
+        r2.addInput(source.erased)
+        #expect(r2.valueState.rawValue & 0x01 == 0)
+
+        g1.setValue(20, for: source)
+        #expect(r2.valueState.rawValue & 0x01 == 1)
+        #expect(invCalls == 1)
+        #expect(invMatchedSource)
+        #expect(r3.value == 21)
+        #expect(runs == 2)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func addInputAcrossSharedGraphsSurvivesInvalidatingSourceContext() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let source = s1.apply { Attribute(value: 10) }
+        var runs = 0
+        let r2 = s2.apply { g2.makeRule { runs += 1; return runs * 10 } }
+        #expect(r2.value == 10)
+
+        r2.addInput(source.erased)
+        g1.invalidate()
+
+        #expect(!s1.isValid)
+        #expect(s2.isValid)
+        #expect(r2.value == 10)
+        #expect(runs == 1)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func addInputAcrossSharedGraphsSurvivesInvalidatingConsumerContext() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let source = s1.apply { Attribute(value: 10) }
+        var runs = 0
+        let r2 = s2.apply { g2.makeRule { runs += 1; return runs * 10 } }
+        _ = r2.value
+
+        r2.addInput(source.erased)
+        g2.invalidate()
+
+        #expect(s1.isValid)
+        #expect(!s2.isValid)
+        g1.setValue(30, for: source)
+        #expect(source.value == 30)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func duplicateAddInputAcrossSharedGraphsDoesNotCorruptState() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let source = s1.apply { Attribute(value: 10) }
+        var runs = 0
+        let r2 = s2.apply { g2.makeRule { runs += 1; return runs * 10 } }
+        #expect(r2.value == 10)
+
+        r2.addInput(source.erased)
+        r2.addInput(source.erased)
+        #expect(g2.table.inputs[Int(r2.id.index)].count == 1)
+        #expect(g1.table.outputs[Int(source.id.index)].count == 1)
+
+        g1.setValue(20, for: source)
+        r2.addInput(source.erased)
+        #expect(g2.table.inputs[Int(r2.id.index)].count == 1)
+        #expect(g1.table.outputs[Int(source.id.index)].count == 1)
+        #expect(r2.value == 20)
+        #expect(runs == 2)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func addInputAcrossIndependentGraphsStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let g1 = Graph()
+            let g3 = Graph()
+            let s1 = Subgraph(graph: g1)
+            let s3 = Subgraph(graph: g3)
+            let source = s1.apply { Attribute(value: 10) }
+            let rule = s3.apply { g3.makeRule { 1 } }
+            rule.addInput(source.erased)
+            withExtendedLifetime((g1, g3, s1, s3)) {}
+        }
+    }
 }
