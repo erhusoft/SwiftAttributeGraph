@@ -12,7 +12,7 @@ extension Graph {
         subgraphImpl(of: attribute)
     }
 
-    /// The implementation behind ``subgraph(of:)``, shared with `Attribute.subgraph` (not deprecated).
+    /// Shared implementation for the Apple-named `Attribute.subgraph` and `AnyAttribute.subgraph` accessors.
     func subgraphImpl(of attribute: AnyAttribute) -> Subgraph {
         subgraph(of: attribute.id)
     }

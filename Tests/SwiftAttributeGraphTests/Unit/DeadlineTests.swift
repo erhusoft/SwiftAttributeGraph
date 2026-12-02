@@ -63,9 +63,9 @@ import Testing
         let c = graph.makeRule { () -> Int in graph.cancelUpdateIfNeeded(); restoredOuterPast = graph.updateWasCancelled; return 3 }
 
         _ = graph.withDeadline(future) { graph.withDeadline(past) { graph.value(of: a) } }
-        _ = graph.withDeadline(past) {
-            graph.withDeadline(future) { graph.value(of: b) }
-            graph.value(of: c)
+        graph.withDeadline(past) {
+            _ = graph.withDeadline(future) { graph.value(of: b) }
+            _ = graph.value(of: c)
         }
         #expect(innerPastOuterFuture == true)
         #expect(innerFutureOuterPast == false)

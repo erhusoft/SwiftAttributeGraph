@@ -182,7 +182,6 @@ import Testing
     @Test func dynamicContainerCreatesChildrenWithTheCorePatternAndReturnsToTheBase() {
         let graph = Graph()
         let base = graph.nodeCount
-        let baseSubgraphs = graph.liveSubgraphCount
         let parent = graph.makeSubgraph(parent: graph.rootSubgraph)
         let source = HostPatternTests.inScope(graph, parent) { graph.makeInput(1) }
 

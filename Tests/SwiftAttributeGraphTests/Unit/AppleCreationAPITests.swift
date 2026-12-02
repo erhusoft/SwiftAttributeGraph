@@ -36,7 +36,7 @@ import Testing
         let graph = Graph(); let sg = graph.makeSubgraph()
         let a = graph.withCurrent(sg) { Attribute(value: 5) }
         #expect(graph.value(of: a) == 5)
-        #expect(graph.subgraph(of: a) == sg)
+        #expect(a.subgraph == sg)
         graph.setValue(6, for: a)
         #expect(a.value == 6)
     }

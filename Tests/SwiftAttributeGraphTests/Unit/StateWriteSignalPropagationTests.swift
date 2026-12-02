@@ -20,7 +20,7 @@ import Testing
             version = graph.makeInput(0 as UInt64, comparison: .comparison(.equatableAlways))
             body = graph.makeStatefulRule(
                 BodyStateRule(read: { () -> Int in
-                    _ = graph.value(of: signal)
+                    graph.value(of: signal)
                     _ = graph.value(of: version)
                     return stored
                 }, runs: runs),
