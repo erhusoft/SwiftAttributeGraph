@@ -5,6 +5,6 @@ extension Attribute {
         let graph = self.graph
         graph.assertOwnThread()
         if graph.hasDeadlinePassed { return }
-        graph.updateValue(of: self)
+        graph.prefetchValue(of: erased)
     }
 }

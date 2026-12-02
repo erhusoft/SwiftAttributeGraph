@@ -417,25 +417,37 @@ extension Graph {
     }
 
     /// Brings `attribute` up to date if it is dirty, without recording a dependency edge on any currently running rule
-    /// (`AnyAttribute.updateValue()` in native AttributeGraph).
+    /// (`AnyAttribute.updateValue()` / `AGGraphUpdateValue` in native AttributeGraph). Requires a direct attribute ID.
     public func updateValue(of attribute: AnyAttribute) {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "updateValue(of:): the attribute is dead")
         let index = attribute.id.index
         let n = Int(index)
+        precondition(table.state[n] & NodeState.indirect == 0 && !table.box(at: index).isOffsetAttribute,
+                     "updateValue(of:): non-direct attribute id")
         withoutUpdate {
             if table.state[n] & NodeState.dirty != 0 {
                 update(index)
             }
-            if table.state[n] & NodeState.indirect != 0 {
-                var current = attribute.id
-                while table.isLive(current), table.state[Int(current.index)] & NodeState.indirect != 0 {
-                    let box = table.box(at: current.index) as! AnyIndirectNode
-                    current = box.source
-                }
-                if table.isLive(current), table.state[Int(current.index)] & NodeState.dirty != 0 {
-                    update(current.index)
-                }
+        }
+    }
+
+    /// Resolves indirect attributes and brings the target attribute up to date without recording a dependency edge
+    /// (`AGGraphPrefetchValue` in native AttributeGraph).
+    func prefetchValue(of attribute: AnyAttribute) {
+        assertOwnThread()
+        precondition(table.isLive(attribute.id), "prefetchValue(of:): the attribute is dead")
+        var current = attribute.id
+        while table.isLive(current), table.state[Int(current.index)] & NodeState.indirect != 0 {
+            let box = table.box(at: current.index) as! AnyIndirectNode
+            current = box.source
+        }
+        guard table.isLive(current) else { return }
+        let index = current.index
+        let n = Int(index)
+        withoutUpdate {
+            if table.state[n] & NodeState.dirty != 0 {
+                update(index)
             }
         }
     }
