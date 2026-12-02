@@ -191,4 +191,125 @@ import Testing
         }
         #expect(handleVisited == visitedInputs)
     }
+
+    @Test func breadthFirstSearchResolvesAndSkipsIndirectAndOffsetAttributes() {
+        struct Pair: Equatable {
+            var first: Int
+            var second: Int
+        }
+
+        let graph = Graph()
+        let a = graph.makeInput(10)
+        let r1 = graph.makeRule { a.value + 1 }
+        let ind = IndirectAttribute(source: r1)
+        let r2 = graph.makeRule { ind.value * 2 }
+        _ = graph.value(of: r2)
+
+        // Inputs from `r2` traverse through `ind` without delivering `ind` to the callback.
+        var fromR2In: [AttributeID] = []
+        let foundR2In = graph.breadthFirstSearch(from: r2, options: .searchInputs) { attr in
+            fromR2In.append(attr.id)
+            return false
+        }
+        #expect(!foundR2In)
+        #expect(fromR2In == [r2.id, r1.id, a.id])
+
+        // Outputs from `a` traverse through `ind` to `r2`, without delivering `ind` to the callback.
+        var fromAOut: [AttributeID] = []
+        let foundAOut = graph.breadthFirstSearch(from: a, options: .searchOutputs) { attr in
+            fromAOut.append(attr.id)
+            return false
+        }
+        #expect(!foundAOut)
+        #expect(fromAOut == [a.id, r1.id, r2.id])
+
+        // Starting from `ind` resolves to `r1` before visiting.
+        var fromIndIn: [AttributeID] = []
+        let foundIndIn = graph.breadthFirstSearch(from: ind.attribute, options: .searchInputs) { attr in
+            fromIndIn.append(attr.id)
+            return false
+        }
+        #expect(!foundIndIn)
+        #expect(fromIndIn == [r1.id, a.id])
+
+        // Offset attribute: starting from offset, inputs through offset, and outputs through offset.
+        let p = graph.makeInput(Pair(first: 7, second: 9))
+        let off = p.unsafeOffset(at: 0, as: Int.self)
+        let r = graph.makeRule { off.value + 3 }
+        _ = graph.value(of: r)
+
+        var fromRIn: [AttributeID] = []
+        graph.breadthFirstSearch(from: r, options: .searchInputs) { attr in
+            fromRIn.append(attr.id)
+            return false
+        }
+        #expect(fromRIn == [r.id, p.id])
+
+        var fromPOut: [AttributeID] = []
+        graph.breadthFirstSearch(from: p, options: .searchOutputs) { attr in
+            fromPOut.append(attr.id)
+            return false
+        }
+        #expect(fromPOut == [p.id, r.id])
+
+        var fromOffIn: [AttributeID] = []
+        graph.breadthFirstSearch(from: off, options: .searchInputs) { attr in
+            fromOffIn.append(attr.id)
+            return false
+        }
+        #expect(fromOffIn == [p.id])
+
+        // Starting from an indirect whose resolved source is dead returns false without invoking body.
+        let sub = Subgraph(graph: graph)
+        let deadSource = sub.apply { graph.makeInput(1) }
+        let deadInd = IndirectAttribute(source: deadSource)
+        sub.invalidate()
+        deadInd.resetSource()
+        var visitedDead: [AttributeID] = []
+        let foundDead = graph.breadthFirstSearch(from: deadInd.attribute, options: .searchInputs) { attr in
+            visitedDead.append(attr.id)
+            return false
+        }
+        #expect(!foundDead)
+        #expect(visitedDead.isEmpty)
+    }
+
+    @Test func breadthFirstSearchRespectsGraphContextBoundaryUnlessTraverseGraphContextsSet() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+
+        let a1 = g1.makeInput(42)
+        let r2 = g2.makeRule { a1.value + 1 }
+        _ = g2.value(of: r2)
+
+        // Default (without .traverseGraphContexts): stops at GraphContext boundary.
+        var inNoCross: [AttributeID] = []
+        g2.breadthFirstSearch(from: r2, options: .searchInputs) { attr in
+            inNoCross.append(attr.id)
+            return false
+        }
+        #expect(inNoCross == [r2.id])
+
+        var outNoCross: [AttributeID] = []
+        g1.breadthFirstSearch(from: a1, options: .searchOutputs) { attr in
+            outNoCross.append(attr.id)
+            return false
+        }
+        #expect(outNoCross == [a1.id])
+
+        // With .traverseGraphContexts: crosses GraphContext boundary in both directions.
+        var inCross: [AttributeID] = []
+        g2.breadthFirstSearch(from: r2, options: [.searchInputs, .traverseGraphContexts]) { attr in
+            inCross.append(attr.id)
+            return false
+        }
+        #expect(inCross == [r2.id, a1.id])
+
+        var outCross: [AttributeID] = []
+        g1.breadthFirstSearch(from: a1, options: [.searchOutputs, .traverseGraphContexts]) { attr in
+            outCross.append(attr.id)
+            return false
+        }
+        #expect(outCross == [a1.id, r2.id])
+    }
 }

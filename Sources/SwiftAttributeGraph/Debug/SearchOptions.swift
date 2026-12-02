@@ -17,4 +17,7 @@ public struct SearchOptions: OptionSet, Hashable, Sendable {
 
     /// Traverse output edges (attributes that read each visited node).
     public static let searchOutputs = SearchOptions(rawValue: 1 << 1)
+
+    /// Allow traversal to cross `GraphContext` boundaries in shared graphs (`AGSearchOptionsTraverseGraphContexts`).
+    public static let traverseGraphContexts = SearchOptions(rawValue: 1 << 2)
 }

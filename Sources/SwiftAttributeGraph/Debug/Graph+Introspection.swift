@@ -49,8 +49,12 @@ extension Graph {
         breadthFirstSearch(from: attribute.erased, options: options, body)
     }
 
-    /// Performs a breadth-first traversal starting at `attribute`, visiting `attribute` first and then traversing its
-    /// neighbors according to `options` (`AnyAttribute.breadthFirstSearch(options:_:)` in native AttributeGraph).
+    /// Performs a breadth-first traversal starting at `attribute`, visiting direct attributes reachable according to
+    /// `options` (`AnyAttribute.breadthFirstSearch(options:_:)` in native AttributeGraph).
+    ///
+    /// Non-direct starting attributes and input neighbors (indirects and offsets) are resolved to their underlying
+    /// direct attribute before visiting. Non-direct output neighbors are traversed without invoking `body` on them.
+    /// Neighbors in another `GraphContext` are skipped unless `.traverseGraphContexts` is set.
     ///
     /// Returns `true` as soon as `body` returns `true` for a visited attribute (stopping the search immediately), or
     /// `false` once all reachable attributes have been visited. Uses an explicit queue with no recursion.
@@ -60,24 +64,38 @@ extension Graph {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "breadthFirstSearch(from:options:_:): the attribute is dead")
 
+        guard let start = resolveDirectForSearch(attribute.id) else {
+            return false
+        }
+
+        let traverseContexts = options.contains(.traverseGraphContexts)
         var visited = [Bool](repeating: false, count: table.slotCount)
-        var queue: [UInt32] = [attribute.id.index]
-        visited[Int(attribute.id.index)] = true
+        var queue: [UInt32] = [start]
+        visited[Int(start)] = true
         var head = 0
 
         while head < queue.count {
             let current = queue[head]
             head += 1
             let c = Int(current)
-            let handle = AnyAttribute(id: AttributeID(index: current, generation: table.generations[c]))
-            if body(handle) { return true }
+            if isDirectAttributeForSearch(current) {
+                let handle = AnyAttribute(id: AttributeID(index: current, generation: table.generations[c]))
+                if body(handle) { return true }
+            }
+
+            let currentContext = traverseContexts ? 0 : subgraphs.context(of: table.owner(at: current))
 
             if options.contains(.searchInputs) {
                 for edge in table.inputs[c] {
-                    let s = Int(edge.source)
-                    if !visited[s] && table.isLive(index: edge.source) {
-                        visited[s] = true
-                        queue.append(edge.source)
+                    guard table.isLive(index: edge.source) else { continue }
+                    guard let target = resolveDirectIndexForSearch(edge.source) else { continue }
+                    let t = Int(target)
+                    if !visited[t] {
+                        if !traverseContexts && subgraphs.context(of: table.owner(at: target)) != currentContext {
+                            continue
+                        }
+                        visited[t] = true
+                        queue.append(target)
                     }
                 }
             }
@@ -85,6 +103,9 @@ extension Graph {
                 for dependent in table.outputs[c] {
                     let d = Int(dependent)
                     if !visited[d] && table.isLive(index: dependent) {
+                        if !traverseContexts && subgraphs.context(of: table.owner(at: dependent)) != currentContext {
+                            continue
+                        }
                         visited[d] = true
                         queue.append(dependent)
                     }
@@ -92,6 +113,40 @@ extension Graph {
             }
         }
         return false
+    }
+
+    @inline(__always)
+    private func isDirectAttributeForSearch(_ index: UInt32) -> Bool {
+        table.state[Int(index)] & NodeState.indirect == 0 && !table.box(at: index).isOffsetAttribute
+    }
+
+    private func resolveDirectIndexForSearch(_ index: UInt32) -> UInt32? {
+        if isDirectAttributeForSearch(index) { return index }
+        let id = AttributeID(index: index, generation: table.generations[Int(index)])
+        return resolveDirectForSearch(id)
+    }
+
+    private func resolveDirectForSearch(_ id: AttributeID) -> UInt32? {
+        var current = id
+        var steps = 0
+        let limit = table.slotCount
+        while steps < limit {
+            guard table.isLive(current) else { return nil }
+            let index = current.index
+            if isDirectAttributeForSearch(index) { return index }
+            let box = table.box(at: index)
+            if let indirect = box as? AnyIndirectNode {
+                current = indirect.source
+            } else if let erasedOffset = box as? ErasedOffsetNode {
+                current = erasedOffset.source
+            } else if let offsetSource = box.offsetSource {
+                current = offsetSource
+            } else {
+                return nil
+            }
+            steps += 1
+        }
+        return nil
     }
 
     // MARK: Dump
