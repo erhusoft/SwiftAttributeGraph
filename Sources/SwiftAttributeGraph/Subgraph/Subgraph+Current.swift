@@ -25,13 +25,12 @@ extension Subgraph {
             return graph.isValid(Subgraph(id: id)) ? Subgraph(id: id) : nil
         }
         set {
-            guard let subgraph = newValue else {
+            guard let subgraph = newValue,
+                  let graph = Graph.graph(of: subgraph),
+                  graph.isValid(subgraph) else {
                 ThreadLocalSubgraph.exchange(ThreadLocalSubgraph.cleared)
                 return
             }
-            let graph = subgraph.graph
-            graph.assertOwnThread()
-            precondition(graph.isValid(subgraph), "Subgraph.current: the subgraph was invalidated")
             graph.storage.activeSubgraph = subgraph.id
             ThreadLocalSubgraph.exchange(subgraph.id.rawValue)
         }

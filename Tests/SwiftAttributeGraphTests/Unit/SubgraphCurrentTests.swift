@@ -168,4 +168,62 @@ import Testing
         }
         #expect(box.seen == [true])
     }
+
+    @Test func settingInvalidatedSubgraphWhenCurrentIsNilKeepsCurrentNil() {
+        let graph = Graph()
+        let dead = Subgraph(graph: graph)
+        dead.invalidate()
+        #expect(Subgraph.current == nil)
+        Subgraph.current = dead
+        #expect(Subgraph.current == nil)
+    }
+
+    @Test func settingInvalidatedSubgraphClearsPreviouslyLiveCurrent() {
+        let graph = Graph()
+        let live = Subgraph(graph: graph)
+        let dead = Subgraph(graph: graph)
+        dead.invalidate()
+        Subgraph.current = live
+        #expect(Subgraph.current == live)
+        Subgraph.current = dead
+        #expect(Subgraph.current == nil)
+        // Assigning a live subgraph afterwards still works normally.
+        Subgraph.current = live
+        #expect(Subgraph.current == live)
+        Subgraph.current = nil
+        #expect(Subgraph.current == nil)
+    }
+
+    @Test func settingInvalidatedSubgraphInsideApplyRestoresOuterOnExit() {
+        let graph = Graph()
+        let outer = Subgraph(graph: graph)
+        let inner = Subgraph(graph: graph)
+        let dead = Subgraph(graph: graph)
+        dead.invalidate()
+
+        outer.apply {
+            #expect(Subgraph.current == outer)
+            inner.apply {
+                #expect(Subgraph.current == inner)
+                Subgraph.current = dead
+                #expect(Subgraph.current == nil)
+            }
+            #expect(Subgraph.current == outer)
+        }
+        #expect(Subgraph.current == nil)
+    }
+
+    @Test func applyRestoresNilWhenOuterSubgraphWasInvalidatedDuringInnerApply() {
+        let graph = Graph()
+        let outer = Subgraph(graph: graph)
+        let inner = Subgraph(graph: graph)
+
+        outer.apply {
+            inner.apply {
+                outer.invalidate()
+            }
+            #expect(Subgraph.current == nil)
+        }
+        #expect(Subgraph.current == nil)
+    }
 }
