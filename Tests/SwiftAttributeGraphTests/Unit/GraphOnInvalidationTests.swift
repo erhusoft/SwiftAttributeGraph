@@ -20,4 +20,36 @@ import Testing
         subgraph.invalidate()
         #expect(notices == 0)
     }
+
+    @Test func liveGraphAcceptsSetInvalidationCallbackAcrossSharedContexts() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let source = s1.apply { Attribute(value: 1) }
+        let r2 = s2.apply { g2.makeRule { source.value + 1 } }
+        let r3 = s2.apply { g2.makeRule { r2.value + 1 } }
+        var notified = 0
+        g2.setInvalidationCallback { _ in notified += 1 }
+        #expect(r3.value == 3)
+        g1.setValue(2, for: source)
+        #expect(notified == 1)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func setInvalidationCallbackAfterInvalidateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            graph.invalidate()
+            graph.setInvalidationCallback { _ in }
+        }
+    }
+
+    @Test func onInvalidationAfterInvalidateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            graph.invalidate()
+            graph.onInvalidation { _ in }
+        }
+    }
 }

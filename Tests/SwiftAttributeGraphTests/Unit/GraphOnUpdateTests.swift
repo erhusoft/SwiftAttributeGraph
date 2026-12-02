@@ -17,4 +17,41 @@ import Testing
         graph.setNeedsUpdate()
         #expect(notices == 0)
     }
+
+    @Test func liveGraphAcceptsSetNeedsUpdateAndUpdateCallback() {
+        let graph = Graph()
+        var ran = 0
+        graph.setUpdateCallback { ran += 1 }
+        graph.setNeedsUpdate()
+        #expect(graph.counter(for: .needsUpdate) == 1)
+        #expect(graph.counter(for: .contextNeedsUpdate) == 1)
+        let rule = graph.makeRule { 1 }
+        _ = graph.value(of: rule)
+        #expect(ran == 1)
+        #expect(graph.counter(for: .needsUpdate) == 0)
+    }
+
+    @Test func setNeedsUpdateAfterInvalidateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            graph.invalidate()
+            graph.setNeedsUpdate()
+        }
+    }
+
+    @Test func setUpdateCallbackAfterInvalidateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            graph.invalidate()
+            graph.setUpdateCallback {}
+        }
+    }
+
+    @Test func onUpdateAfterInvalidateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            graph.invalidate()
+            graph.onUpdate {}
+        }
+    }
 }

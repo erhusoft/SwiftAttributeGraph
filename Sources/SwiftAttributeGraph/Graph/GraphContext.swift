@@ -52,9 +52,9 @@ public final class GraphContext {
 
     /// Registers a callback invoked when this context has pending update work.
     public func setUpdateCallback(_ callback: (() -> Void)?) {
+        precondition(!isInvalidated, "invalidated graph")
         guard let graph else { return }
         graph.assertOwnThread()
-        guard !isInvalidated else { return }
         updateCallback = callback
     }
 
@@ -63,9 +63,9 @@ public final class GraphContext {
     /// occurred on the graph since this context was last notified (`AGGraphSetInvalidationCallback` in native
     /// AttributeGraph [O]).
     public func setInvalidationCallback(_ callback: ((AnyAttribute) -> Void)?) {
+        precondition(!isInvalidated, "invalidated graph")
         guard let graph else { return }
         graph.assertOwnThread()
-        guard !isInvalidated else { return }
         invalidationCallback = callback
         graph.refreshHasAnyInvalidationCallback()
     }
@@ -73,9 +73,9 @@ public final class GraphContext {
     /// Marks this context as needing an update without invoking the callback immediately; callbacks are drained
     /// when reading a value or starting an update outside an active update pass.
     public func setNeedsUpdate() {
+        precondition(!isInvalidated, "invalidated graph")
         guard let graph else { return }
         graph.assertOwnThread()
-        guard !isInvalidated else { return }
         needsUpdate = true
         counterNeedsUpdate = true
         graph.needsUpdateFlag = true

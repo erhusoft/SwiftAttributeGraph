@@ -290,9 +290,15 @@ struct NodeCacheAndUpdateCallbackTests {
             ctx.invalidate()
         }
         #expect(calls == 0)
+    }
 
-        ctx.setNeedsUpdate()
-        #expect(calls == 0)
+    @Test func invalidatedGraphContextSetNeedsUpdateStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            let ctx = graph.makeContext()
+            ctx.invalidate()
+            ctx.setNeedsUpdate()
+        }
     }
 
     @Test func contextUpdateCallbackCoalescesBeforeReadAndDrainsReentrantly() {
