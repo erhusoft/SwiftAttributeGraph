@@ -87,6 +87,22 @@ The public API uses the names and signatures of the native Swift interface (`Att
 
 **[COVERAGE.md](COVERAGE.md)** has, per area, what was compared, what is the same, and the differences that are known and accepted. Parity is stated per behaviour, not for the framework as a whole: read it before relying on a particular API behaving like Apple's. A few things are on purpose different or not covered (debug tracing, profiling and the tree recording; reading an attribute whose subgraph was freed, which is undefined in the native framework).
 
+## Performance
+
+The latest native comparison was measured on **2026-12-01** on macOS 15.8.3 (`24H241`), Apple Silicon, at `master` commit `460d91e`. It used the same Release (`-O`) workloads for both engines, with one warm-up and an interleaved median of five runs per workload. The engine was faster in **19 of 24 comparable cases**, especially on larger graphs:
+
+| Workload | Size | Native | SwiftAttributeGraph | Result |
+|---|---:|---:|---:|---:|
+| `create-inputs-rules` | 100,000 | 619.61 ms | 32.47 ms | 19.08× faster |
+| `hot-chain` | 100,000 | 531.90 ms | 64.08 ms | 8.30× faster |
+| `fan-in` | 100,000 | 1,418.04 ms | 29.44 ms | 48.17× faster |
+| `cold-read-moderate` | 5,000 | 93.46 ms | 2.67 ms | 35.01× faster |
+| `diamond-layers` | 10,000 | 6.20 ms | 7.35 ms | Native was 1.19× faster |
+
+Small workloads are mixed: process startup is a significant part of cases below 1 ms, and the native engine won some of them. Two workloads were not comparable or did not finish natively: `subgraph-churn` used a faulty native benchmark adapter that created nodes in the root subgraph instead of the temporary subgraph, and `display-list-shape` at 100,000 timed out after 60 seconds. Those results are excluded from the comparison; `subgraph-churn` needs a corrected adapter and a new run.
+
+The latest standalone Release `StressBenchmark` run passed its budgets and reported no retained-memory growth (`52.2 MB` before and after). It measured 10,000-subgraph creation at 8.26 ms, release at 13.66 ms, and a 100,000-rule chain at 35.449 ms. This was a single run, so treat these as a health check rather than a statistical comparison. Benchmark results are workload- and machine-specific; they are not a blanket performance guarantee.
+
 ## Requirements, build and tests
 
 Swift 6 toolchain, macOS 13 or later (see `Package.swift`). The Windows code (thread-local storage and locks through `WinSDK`) is written but has not been run: everything described here was checked on macOS arm64.
