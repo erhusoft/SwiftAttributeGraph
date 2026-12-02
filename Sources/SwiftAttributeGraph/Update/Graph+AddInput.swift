@@ -21,6 +21,10 @@ extension Graph {
         // Native creates the new edge flagged as changed when the node is dirty at that moment (decompiled `Graph::add_input`; fuzzer seeds 202062,
         // 208568, 220406 and `ver24`): a stateful rule then sees the source as changed through `changedValue`.
         let consumer = Int(attribute1.id.index)
+        precondition(
+            table.state[consumer] & NodeState.indirect == 0 && !table.box(at: attribute1.id.index).isOffsetAttribute,
+            "addInput: non-direct attribute id"
+        )
         if let position = table.inputs[consumer].firstIndex(where: { $0.source == attribute2.id.index }) {
             if table.state[consumer] & NodeState.dirty != 0 { table.inputs[consumer][position].forcedChanged = true }
             return

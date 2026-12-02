@@ -161,4 +161,90 @@ import Testing
             withExtendedLifetime((g1, g3, s1, s3)) {}
         }
     }
+
+    @Test func directDestinationAcceptsIndirectSourceAndPropagatesDirty() {
+        let graph = Graph()
+        let sub = Subgraph(graph: graph)
+        var runs = 0
+        sub.apply {
+            let source = Attribute(value: 1)
+            let indirect = IndirectAttribute(source: source)
+            let rule = graph.makeRule { () -> Int in runs += 1; return runs }
+            #expect(rule.value == 1)
+            rule.addInput(indirect.projectedValue, options: [], token: 0)
+            source.setValue(2)
+            #expect(rule.value == 2)
+            #expect(runs == 2)
+        }
+    }
+
+    @Test func addInputWithIndirectDestinationStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let a = Attribute(value: 10)
+                let indirect = IndirectAttribute(source: a)
+                let x = Attribute(value: 1)
+                indirect.projectedValue.addInput(x, options: [], token: 0)
+            }
+        }
+        await #expect(processExitsWith: .failure) {
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let rule = graph.makeRule { 1 }
+                let indirect = IndirectAttribute(source: rule)
+                let x = Attribute(value: 1)
+                indirect.projectedValue.addInput(x, options: [], token: 0)
+            }
+        }
+    }
+
+    @Test func addInputWithOffsetDestinationsStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            struct Pair { var first: Int; var second: Int }
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let pair = Attribute(value: Pair(first: 1, second: 2))
+                let offset = pair.unsafeOffset(at: 0, as: Int.self)
+                let x = Attribute(value: 1)
+                offset.addInput(x, options: [], token: 0)
+            }
+        }
+        await #expect(processExitsWith: .failure) {
+            struct Pair { var first: Int; var second: Int }
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let pair = Attribute(value: Pair(first: 1, second: 2))
+                let offset = pair.identifier.unsafeOffset(at: 0)
+                let x = Attribute(value: 1)
+                graph.addInput(offset, x.erased)
+            }
+        }
+        await #expect(processExitsWith: .failure) {
+            struct Pair: BitwiseCopyable { var first: Int; var second: Int }
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let pair = Attribute(value: Pair(first: 1, second: 2))
+                let offsetIndirect = graph.makeOffsetIndirect(of: pair, offset: 0, size: MemoryLayout<Int>.size)
+                let x = Attribute(value: 1)
+                offsetIndirect.addInput(x, options: [], token: 0)
+            }
+        }
+        await #expect(processExitsWith: .failure) {
+            struct Pair: BitwiseCopyable { var first: Int; var second: Int }
+            let graph = Graph()
+            let sub = Subgraph(graph: graph)
+            sub.apply {
+                let pair = Attribute(value: Pair(first: 1, second: 2))
+                let offsetField = graph.makeOffsetFieldAttribute(of: pair, keyPath: \.first)
+                let x = Attribute(value: 1)
+                offsetField.addInput(x, options: [], token: 0)
+            }
+        }
+    }
 }
