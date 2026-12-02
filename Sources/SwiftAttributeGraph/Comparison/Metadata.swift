@@ -44,6 +44,8 @@ public struct Metadata: Hashable, CustomStringConvertible, @unchecked Sendable {
     ) -> Bool {
         // Each kind needs its own option: without it native gives no field and returns `false` (`ver11d4`, `ver12d1`).
         switch MetadataKind(of: type) {
+        case .structure:
+            guard options.isDisjoint(with: [.enumerateClassFields, .enumerateEnumCases]) else { return false }
         case .tuple:
             return false
         case .enumeration, .optional:
