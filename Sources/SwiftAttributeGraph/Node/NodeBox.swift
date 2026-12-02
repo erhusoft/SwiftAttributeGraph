@@ -53,6 +53,9 @@
     /// as a closure, visits nothing.
     func visitBody<V: AttributeBodyVisitor>(_ visitor: inout V) {}
 
+    /// Invokes `_AttributeBody._destroySelf` when the stored body defines a custom destructor (e.g. ``ObservedAttribute``).
+    func destroyBody() {}
+
     @usableFromInline init() {}
 }
 
@@ -201,6 +204,12 @@
             }
         }
     }
+
+    override func destroyBody() {
+        if R._hasDestroySelf {
+            withUnsafeMutablePointer(to: &rule) { R._destroySelf(UnsafeMutableRawPointer($0)) }
+        }
+    }
 }
 
 /// A rule given as a type that conforms to ``StatefulRule``.
@@ -236,6 +245,12 @@ final class StatefulRuleNode<R: StatefulRule>: TypedNode<R.Value> {
                 body(&targetPtr.pointee)
                 return true
             }
+        }
+    }
+
+    override func destroyBody() {
+        if R._hasDestroySelf {
+            withUnsafeMutablePointer(to: &rule) { R._destroySelf(UnsafeMutableRawPointer($0)) }
         }
     }
 }

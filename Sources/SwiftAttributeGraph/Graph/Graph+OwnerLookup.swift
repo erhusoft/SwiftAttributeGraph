@@ -9,7 +9,9 @@ extension Graph {
     public static func graph(of attribute: AnyAttribute) -> Graph? {
         guard let graph = GraphRegistry.graph(forTag: attribute.id.graphTag) else { return nil }
         graph.assertOwnThread()
-        return graph.table.isLive(attribute.id) ? graph : nil
+        guard graph.table.isLive(attribute.id) else { return nil }
+        let ownerSubgraph = graph.table.owner(at: attribute.id.index)
+        return graph.storage.publicHandle(forSubgraphContext: graph.subgraphs.context(of: ownerSubgraph))
     }
 
     /// The graph that owns `subgraph`, or `nil` if the subgraph was invalidated or its graph is gone.
@@ -19,7 +21,8 @@ extension Graph {
     public static func graph(of subgraph: Subgraph) -> Graph? {
         guard let graph = GraphRegistry.graph(forTag: subgraph.id.graphTag) else { return nil }
         graph.assertOwnThread()
-        return graph.subgraphs.isLive(subgraph.id) ? graph : nil
+        guard graph.subgraphs.isLive(subgraph.id) else { return nil }
+        return graph.storage.publicHandle(forSubgraphContext: graph.subgraphs.context(of: subgraph.id.index))
     }
 }
 

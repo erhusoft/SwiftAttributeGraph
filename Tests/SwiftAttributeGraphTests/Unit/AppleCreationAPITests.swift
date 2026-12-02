@@ -60,9 +60,11 @@ import Testing
     }
 
     @Test func aRuleAttributeRunsAndWithoutASubgraphStopsTheProgram() async { // rule-no-subgraph
-        let graph = Graph(); let sg = graph.makeSubgraph()
-        let a = graph.withCurrent(sg) { Attribute(PlainRule()) }
-        #expect(graph.value(of: a) == 1)
+        do {
+            let graph = Graph(); let sg = graph.makeSubgraph()
+            let a = graph.withCurrent(sg) { Attribute(PlainRule()) }
+            #expect(graph.value(of: a) == 1)
+        }
         await #expect(processExitsWith: .failure) {
             _ = Graph()
             _ = Attribute(PlainRule())

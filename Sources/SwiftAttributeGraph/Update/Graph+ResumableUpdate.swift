@@ -13,13 +13,14 @@ extension Graph {
         }
 
         let previousNode = evaluatingNode
-        let previousSubgraph = currentSubgraph
+        let previousSubgraph = storage.activeSubgraph
         let previouslyResuming = isResumingStep
         let previousGraph = ThreadLocalGraph.install(self)
         evaluatingNode = node
         let owner = table.owner(at: node)
-        if !subgraphs.isLive(currentSubgraph) || subgraphs.isFalling(index: currentSubgraph.index) {
-            currentSubgraph = subgraphForCreating(in: owner)
+        let active = currentSubgraph
+        if !subgraphs.isLive(active) || subgraphs.isFalling(index: active.index) {
+            storage.activeSubgraph = subgraphForCreating(in: owner)
         }
         if frames[top].waiting != Graph.noNode { recordRead(of: frames[top].waiting) }
         isResumingStep = true
@@ -27,7 +28,7 @@ extension Graph {
         let outcome = table.box(at: node).resume(in: self, node: id, firstStep: firstStep)
         isResumingStep = previouslyResuming
         evaluatingNode = previousNode
-        currentSubgraph = previousSubgraph
+        storage.activeSubgraph = previousSubgraph
         _ = ThreadLocalGraph.install(previousGraph)
 
         if frames[top].isCancelled {

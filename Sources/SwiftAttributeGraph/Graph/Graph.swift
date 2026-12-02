@@ -8,73 +8,139 @@ public final class Graph {
     /// Marks "no rule is running".
     static let noNode = UInt32.max
 
-    // Mutable state. Release builds turn off the dynamic exclusivity check on these stored properties: the profile of
-    // `batch-writes` spent 29 % of its time in `swift_beginAccess`/`SwiftTLSContext::get` on them [O]. The graph is used
-    // from one thread and no engine function holds a long `inout` access to one of them while it calls back into user
-    // code, which is what the check would catch; debug builds keep the check so the tests still find such an access.
-    @exclusivity(unchecked) var table = NodeTable()
-    /// The tag that the IDs of this graph carry (see `GraphRegistry`).
-    let graphTag: UInt32
-    /// Primary graph backing this instance if this is a shared handle.
-    @usableFromInline let primary: Graph?
-    /// Active graph context for this handle.
-    var activeContext: GraphContext?
-    /// Whether the graph has been invalidated (`AGGraphInvalidate`).
+    /// Shared mutable storage backing this handle (`AG::Graph`). Strongly owned by every handle; `GraphStorage` holds
+    /// only weak back-references to handles so releasing any handle by ARC destroys only its own context and subgraphs.
+    @usableFromInline let storage: GraphStorage
+    /// Active graph context owned by this handle (`nil` only for short-lived internal teardown views).
+    let activeContext: GraphContext?
+    /// Whether this handle has been invalidated (`AGGraphInvalidate`).
     @exclusivity(unchecked) public internal(set) var isInvalidated: Bool = false
-    /// Comparators resolved so far, one per value type and policy (see `ValueComparator.Cache`).
-    @exclusivity(unchecked) var comparators = ValueComparator.Cache()
-    @exclusivity(unchecked) var subgraphs = SubgraphTable()
-    @exclusivity(unchecked) var currentSubgraph: SubgraphID
+    /// The subgraph every attribute is born in until ``withCurrent(_:_:)`` says otherwise. It cannot be invalidated.
+    public let rootSubgraph: Subgraph
+    /// Effective current creation subgraph: the active scope if one is installed, otherwise this handle's root.
+    var currentSubgraph: SubgraphID { @inline(__always) get { storage.activeSubgraph ?? rootSubgraph.id } }
 
-    /// Global epoch counter bumped every time an attribute value in the graph changes.
-    @exclusivity(unchecked) public internal(set) var globalVersion: UInt32 = 1
+    typealias WeakGraphContext = GraphStorage.WeakGraphContext
 
-    // Subgraph invalidation (see `Graph+Invalidation.swift`).
-    @exclusivity(unchecked) var subgraphObservers: [UInt32: [Observer]] = [:]
-    /// Invalidations asked for while a rule runs (or from a notice), done when the outermost update ends.
-    @exclusivity(unchecked) var deferredInvalidations: [Subgraph] = []
-    @exclusivity(unchecked) var nodeCaches: [UInt32: SubgraphNodeCache] = [:]
-    struct WeakGraphContext {
-        weak var value: GraphContext?
+    // Shared storage accessors (zero-copy forwarding to `storage`).
+    var table: NodeTable {
+        @inline(__always) _read { yield storage.table }
+        @inline(__always) _modify { yield &storage.table }
     }
-
-    @exclusivity(unchecked) var updateContexts: [WeakGraphContext] = []
-    @exclusivity(unchecked) var nextGraphContextID: UInt32 = 1
-    @exclusivity(unchecked) var hasAnyInvalidationCallback = false
-    @exclusivity(unchecked) var hasAnyPendingUpdateCallback = false
-    @exclusivity(unchecked) @usableFromInline var readEpoch: UInt32 = 0
-    lazy var defaultUpdateContext: GraphContext = {
-        let ctx = GraphContext(graph: self, id: 0, contextID: graphCounterID + 1,
-                               subgraphContext: SubgraphContext(rawValue: SubgraphTable.defaultContext))
-        updateContexts.append(WeakGraphContext(value: ctx))
-        return ctx
-    }()
-    @exclusivity(unchecked) var isInUpdateCallback = false
-    @exclusivity(unchecked) var edgeComparators: [UInt32: [UInt32: (Any, Any) -> Bool]] = [:]
-    @exclusivity(unchecked) var stickyChangedEdges: [UInt32: Set<UInt32>] = [:]
-    @exclusivity(unchecked) var offsetIndirects: [UInt32: (offset: Int, size: Int)] = [:]
-    @exclusivity(unchecked) var offsetFieldReaders: [UInt32: () -> Any] = [:]
-    @exclusivity(unchecked) var indirectsWithOffsetInChain: Set<UInt32> = []
-    @exclusivity(unchecked) var isInvalidating = false
-    @exclusivity(unchecked) var deferringSubgraphInvalidationDepth = 0
-
-    // Update machinery (see `Graph+Update.swift`).
-    @exclusivity(unchecked) var frames: [UpdateFrame] = []
-    /// How many `update` calls are currently nested on the native stack, because a rule read a dirty input.
-    var nestedUpdateDepth = 0
+    @usableFromInline var graphTag: UInt32 { @inline(__always) get { storage.graphTag } }
+    var comparators: ValueComparator.Cache {
+        @inline(__always) _read { yield storage.comparators }
+        @inline(__always) _modify { yield &storage.comparators }
+    }
+    var subgraphs: SubgraphTable {
+        @inline(__always) _read { yield storage.subgraphs }
+        @inline(__always) _modify { yield &storage.subgraphs }
+    }
+    /// Global epoch counter bumped every time an attribute value in the graph changes.
+    public internal(set) var globalVersion: UInt32 {
+        @inline(__always) get { storage.globalVersion }
+        @inline(__always) set { storage.globalVersion = newValue }
+    }
+    var subgraphObservers: [UInt32: [Observer]] {
+        @inline(__always) _read { yield storage.subgraphObservers }
+        @inline(__always) _modify { yield &storage.subgraphObservers }
+    }
+    var deferredInvalidations: [Subgraph] {
+        @inline(__always) _read { yield storage.deferredInvalidations }
+        @inline(__always) _modify { yield &storage.deferredInvalidations }
+    }
+    var nodeCaches: [UInt32: SubgraphNodeCache] {
+        @inline(__always) _read { yield storage.nodeCaches }
+        @inline(__always) _modify { yield &storage.nodeCaches }
+    }
+    var updateContexts: [WeakGraphContext] {
+        @inline(__always) _read { yield storage.updateContexts }
+        @inline(__always) _modify { yield &storage.updateContexts }
+    }
+    var nextGraphContextID: UInt32 {
+        @inline(__always) get { storage.nextGraphContextID }
+        @inline(__always) set { storage.nextGraphContextID = newValue }
+    }
+    var hasAnyInvalidationCallback: Bool {
+        @inline(__always) get { storage.hasAnyInvalidationCallback }
+        @inline(__always) set { storage.hasAnyInvalidationCallback = newValue }
+    }
+    var hasAnyPendingUpdateCallback: Bool {
+        @inline(__always) get { storage.hasAnyPendingUpdateCallback }
+        @inline(__always) set { storage.hasAnyPendingUpdateCallback = newValue }
+    }
+    @usableFromInline var readEpoch: UInt32 {
+        @inline(__always) get { storage.readEpoch }
+        @inline(__always) set { storage.readEpoch = newValue }
+    }
+    var isInUpdateCallback: Bool {
+        @inline(__always) get { storage.isInUpdateCallback }
+        @inline(__always) set { storage.isInUpdateCallback = newValue }
+    }
+    var edgeComparators: [UInt32: [UInt32: (Any, Any) -> Bool]] {
+        @inline(__always) _read { yield storage.edgeComparators }
+        @inline(__always) _modify { yield &storage.edgeComparators }
+    }
+    var stickyChangedEdges: [UInt32: Set<UInt32>] {
+        @inline(__always) _read { yield storage.stickyChangedEdges }
+        @inline(__always) _modify { yield &storage.stickyChangedEdges }
+    }
+    var offsetIndirects: [UInt32: (offset: Int, size: Int)] {
+        @inline(__always) _read { yield storage.offsetIndirects }
+        @inline(__always) _modify { yield &storage.offsetIndirects }
+    }
+    var offsetFieldReaders: [UInt32: () -> Any] {
+        @inline(__always) _read { yield storage.offsetFieldReaders }
+        @inline(__always) _modify { yield &storage.offsetFieldReaders }
+    }
+    var indirectsWithOffsetInChain: Set<UInt32> {
+        @inline(__always) _read { yield storage.indirectsWithOffsetInChain }
+        @inline(__always) _modify { yield &storage.indirectsWithOffsetInChain }
+    }
+    var isInvalidating: Bool {
+        @inline(__always) get { storage.isInvalidating }
+        @inline(__always) set { storage.isInvalidating = newValue }
+    }
+    var deferringSubgraphInvalidationDepth: Int {
+        @inline(__always) get { storage.deferringSubgraphInvalidationDepth }
+        @inline(__always) set { storage.deferringSubgraphInvalidationDepth = newValue }
+    }
+    var frames: [UpdateFrame] {
+        @inline(__always) _read { yield storage.frames }
+        @inline(__always) _modify { yield &storage.frames }
+    }
+    var nestedUpdateDepth: Int {
+        @inline(__always) get { storage.nestedUpdateDepth }
+        @inline(__always) set { storage.nestedUpdateDepth = newValue }
+    }
     /// The deepest nesting reached since the graph was created.
-    public internal(set) var maxNestedUpdateDepth = 0
+    public internal(set) var maxNestedUpdateDepth: Int {
+        @inline(__always) get { storage.maxNestedUpdateDepth }
+        @inline(__always) set { storage.maxNestedUpdateDepth = newValue }
+    }
     /// Stack that a nested rule update must leave free; see ``nestedUpdateWouldExhaustStack()``.
-    var stackMarginBytes = Graph.defaultStackMarginBytes
-    @exclusivity(unchecked) @usableFromInline var evaluatingNode: UInt32 = Graph.noNode
+    var stackMarginBytes: Int {
+        @inline(__always) get { storage.stackMarginBytes }
+        @inline(__always) set { storage.stackMarginBytes = newValue }
+    }
+    @usableFromInline var evaluatingNode: UInt32 {
+        @inline(__always) get { storage.evaluatingNode }
+        @inline(__always) set { storage.evaluatingNode = newValue }
+    }
     /// The context of the ``StatefulRule`` whose `updateValue()` is running (what `StatefulRule.context` returns).
-    var activeRuleContext: Any?
+    var activeRuleContext: Any? {
+        @inline(__always) get { storage.activeRuleContext }
+        @inline(__always) set { storage.activeRuleContext = newValue }
+    }
     /// When each attribute that carries flags got them (the moment they went from none to some), which sets the order `forEach` visits them in.
-    var flagMarkSequence: [UInt32: UInt64] = [:]
-    var flagMarkCounter: UInt64 = 0
-    /// The page a new node lands in. Native places a node of 28 bytes plus its body (a body of more than 128 bytes is kept apart and the node holds a
-    /// pointer of 8) in the pages of its subgraph, aligned to the body, and a rule gets room for its value when it first runs (oracle `ver25`: the
-    /// capacity of a page goes from 17 nodes with no body to 3 with a body of 128 bytes; decompiled `Graph::add_attribute`).
+    var flagMarkSequence: [UInt32: UInt64] {
+        @inline(__always) _read { yield storage.flagMarkSequence }
+        @inline(__always) _modify { yield &storage.flagMarkSequence }
+    }
+    var flagMarkCounter: UInt64 {
+        @inline(__always) get { storage.flagMarkCounter }
+        @inline(__always) set { storage.flagMarkCounter = newValue }
+    }
     /// The identifier native AttributeGraph would give the attribute: where its node sits in the page table of the graph (`ver35`, `ver36`).
     func nativeOffset(of attribute: AnyAttribute) -> UInt32 { table.nativeOffsets[Int(attribute.id.index)] }
 
@@ -97,83 +163,130 @@ public final class Graph {
         defer { activeRuleContext = previous }
         body()
     }
-    @exclusivity(unchecked) var isResumingStep = false
+    var isResumingStep: Bool {
+        @inline(__always) get { storage.isResumingStep }
+        @inline(__always) set { storage.isResumingStep = newValue }
+    }
     /// Number of times a rule has been executed (recalculations) since the graph was created.
-    @exclusivity(unchecked) public internal(set) var recalculationCount = 0
-
-    // Counters behind `counter(for:)` (see `Graph+Counters.swift`).
-    @exclusivity(unchecked) var transactionCount: UInt64 = 0
-    @exclusivity(unchecked) var updateCount: UInt64 = 0
-    /// The handler ``withMainThreadHandler(_:do:)`` installed, or `nil`. It is `nil` while its own closure runs.
-    @exclusivity(unchecked) var mainThreadHandler: ((() -> Void) -> Void)?
-    /// How many updates went through a main thread handler (each adds one to ``Graph/mainUpdates``).
-    @exclusivity(unchecked) var mainHandlerPasses: UInt64 = 0
-    /// Nodes that changed their own value through ``Graph/setOutputValue(_:)`` while they evaluated; the update takes the change
-    /// when the body returns.
-    @exclusivity(unchecked) var outputWrites: Set<UInt32> = []
-    /// Copies of values handed out by ``Graph/outputValue()``, freed when the outermost update ends.
-    @exclusivity(unchecked) var outputScratch: [AnyObject] = []
-    @exclusivity(unchecked) var changeCount: UInt64 = 0
-    @exclusivity(unchecked) var createdNodeCount: UInt64 = 0
-    @exclusivity(unchecked) var countsUpdateOnNextRule = false
-    /// `counter(for: .graphID)`; the default context is `graphCounterID + 1`.
-    let graphCounterID: UInt64
-    /// Raised by ``setNeedsUpdate()``, lowered at the start of the next top-level read of a rule.
-    @exclusivity(unchecked) var needsUpdateFlag = false
-
-    // Propagation and notifications (see `Graph+Propagation.swift` and `Graph+Observation.swift`).
-    @exclusivity(unchecked) var dirtyStack: [UInt32] = []
-    @exclusivity(unchecked) var pendingNotifications: [UInt32] = []
-    @exclusivity(unchecked) var observers: [UInt32: [Observer]] = [:]
-    @exclusivity(unchecked) var nextObserverID = 0
-    @exclusivity(unchecked) var batchDepth = 0
-    @exclusivity(unchecked) var isFlushing = false
-
-    #if DEBUG && !SAG_UNCHECKED
-    let owningThread = currentThreadToken()
-    #endif
-
-    /// The subgraph every attribute is born in until ``withCurrent(_:_:)`` says otherwise. It cannot be invalidated.
-    public let rootSubgraph: Subgraph
-
-    /// Number of live attributes.
-    public var nodeCount: Int {
-        let target = primary ?? self
-        return target.table.liveCount
+    public internal(set) var recalculationCount: Int {
+        @inline(__always) get { storage.recalculationCount }
+        @inline(__always) set { storage.recalculationCount = newValue }
+    }
+    var transactionCount: UInt64 {
+        @inline(__always) get { storage.transactionCount }
+        @inline(__always) set { storage.transactionCount = newValue }
+    }
+    var updateCount: UInt64 {
+        @inline(__always) get { storage.updateCount }
+        @inline(__always) set { storage.updateCount = newValue }
+    }
+    var mainThreadHandler: ((() -> Void) -> Void)? {
+        @inline(__always) get { storage.mainThreadHandler }
+        @inline(__always) set { storage.mainThreadHandler = newValue }
+    }
+    var mainHandlerPasses: UInt64 {
+        @inline(__always) get { storage.mainHandlerPasses }
+        @inline(__always) set { storage.mainHandlerPasses = newValue }
+    }
+    var outputWrites: Set<UInt32> {
+        @inline(__always) _read { yield storage.outputWrites }
+        @inline(__always) _modify { yield &storage.outputWrites }
+    }
+    var outputScratch: [AnyObject] {
+        @inline(__always) _read { yield storage.outputScratch }
+        @inline(__always) _modify { yield &storage.outputScratch }
+    }
+    var changeCount: UInt64 {
+        @inline(__always) get { storage.changeCount }
+        @inline(__always) set { storage.changeCount = newValue }
+    }
+    var createdNodeCount: UInt64 {
+        @inline(__always) get { storage.createdNodeCount }
+        @inline(__always) set { storage.createdNodeCount = newValue }
+    }
+    var countsUpdateOnNextRule: Bool {
+        @inline(__always) get { storage.countsUpdateOnNextRule }
+        @inline(__always) set { storage.countsUpdateOnNextRule = newValue }
+    }
+    var graphCounterID: UInt64 { @inline(__always) get { storage.graphCounterID } }
+    var needsUpdateFlag: Bool {
+        @inline(__always) get { storage.needsUpdateFlag }
+        @inline(__always) set { storage.needsUpdateFlag = newValue }
+    }
+    var dirtyStack: [UInt32] {
+        @inline(__always) _read { yield storage.dirtyStack }
+        @inline(__always) _modify { yield &storage.dirtyStack }
+    }
+    var pendingNotifications: [UInt32] {
+        @inline(__always) _read { yield storage.pendingNotifications }
+        @inline(__always) _modify { yield &storage.pendingNotifications }
+    }
+    var observers: [UInt32: [Observer]] {
+        @inline(__always) _read { yield storage.observers }
+        @inline(__always) _modify { yield &storage.observers }
+    }
+    var nextObserverID: Int {
+        @inline(__always) get { storage.nextObserverID }
+        @inline(__always) set { storage.nextObserverID = newValue }
+    }
+    var batchDepth: Int {
+        @inline(__always) get { storage.batchDepth }
+        @inline(__always) set { storage.batchDepth = newValue }
+    }
+    var isFlushing: Bool {
+        @inline(__always) get { storage.isFlushing }
+        @inline(__always) set { storage.isFlushing = newValue }
     }
 
-    /// The deadline in effect (set by ``withDeadline(_:_:)``), or `nil` when none is.
-    public internal(set) var deadline: ContinuousClock.Instant?
+    #if DEBUG && !SAG_UNCHECKED
+    var owningThread: UInt64 { @inline(__always) get { storage.owningThread } }
+    #endif
 
-    /// Creates an empty graph with a root subgraph.
+    /// Number of live attributes.
+    public var nodeCount: Int { storage.table.liveCount }
+
+    /// The deadline in effect (set by ``withDeadline(_:_:)``), or `nil` when none is.
+    public internal(set) var deadline: ContinuousClock.Instant? {
+        @inline(__always) get { storage.deadline }
+        @inline(__always) set { storage.deadline = newValue }
+    }
+
+    /// Creates an empty graph with a root subgraph and its default context.
     public init() {
-        let tag = GraphRegistry.reserveTag()
-        graphTag = tag
-        primary = nil
-        activeContext = nil
-        graphCounterID = GraphRegistry.reserveCounterIDs()
-        table.generationBase = tag << 16
-        subgraphs.generationBase = tag << 16
-        let root = subgraphs.allocate(parent: nil)
-        rootSubgraph = Subgraph(id: root)
-        currentSubgraph = root
-        ThreadLocalSubgraph.resetCleared()
-        GraphRegistry.bind(tag: tag, to: self)
+        let storage = GraphStorage()
+        let ctx = GraphContext(
+            storage: storage, id: 0, contextID: storage.graphCounterID + 1,
+            subgraphContext: SubgraphContext(rawValue: SubgraphTable.defaultContext)
+        )
+        storage.defaultContextRef = ctx
+        storage.updateContexts.append(WeakGraphContext(value: ctx))
+        self.storage = storage
+        self.activeContext = ctx
+        self.rootSubgraph = storage.rootSubgraph
+        storage.primaryHandle = self
     }
 
     /// Internal initializer for shared graph handles (`Graph(shared:)`).
-    init(sharedPrimary: Graph, context: GraphContext, rootSubgraph: Subgraph) {
-        self.primary = sharedPrimary
+    init(sharedStorage storage: GraphStorage, context: GraphContext, rootSubgraph: Subgraph) {
+        self.storage = storage
         self.activeContext = context
-        self.graphTag = sharedPrimary.graphTag
-        self.graphCounterID = sharedPrimary.graphCounterID
         self.rootSubgraph = rootSubgraph
-        self.currentSubgraph = rootSubgraph.id
+        storage.contextHandles[context.subgraphContext.rawValue] = GraphStorage.WeakGraphHandle(value: self)
+    }
+
+    /// Short-lived internal view over `storage` used when all public handles have already begun deallocating.
+    init(internalViewOf storage: GraphStorage) {
+        self.storage = storage
+        self.activeContext = nil
+        self.rootSubgraph = storage.rootSubgraph
     }
 
     deinit {
-        if primary == nil {
-            GraphRegistry.release(tag: graphTag)
+        if let ctx = activeContext {
+            if !isInvalidated {
+                ctx.invalidate()
+            }
+            storage.contextHandles.removeValue(forKey: ctx.subgraphContext.rawValue)
         }
     }
 
@@ -193,15 +306,21 @@ public final class Graph {
 
     // MARK: Subgraphs
 
-    private var nextSubgraphContextID: UInt32 = 2
+    var nextSubgraphContextID: UInt32 {
+        @inline(__always) get { storage.nextSubgraphContextID }
+        @inline(__always) set { storage.nextSubgraphContextID = newValue }
+    }
 
     /// Creates a new invalidation context distinct from the root subgraph's default context.
     public func makeSubgraphContext() -> SubgraphContext {
         assertOwnThread()
         precondition(!isInvalidated, "invalidated graph")
-        precondition(nextSubgraphContextID != UInt32.max, "makeSubgraphContext: context ID space exhausted")
-        let id = nextSubgraphContextID
-        nextSubgraphContextID += 1
+        precondition(storage.nextSubgraphContextID != UInt32.max, "makeSubgraphContext: context ID space exhausted")
+        let id = storage.nextSubgraphContextID
+        storage.nextSubgraphContextID += 1
+        if activeContext != nil {
+            storage.contextHandles[id] = GraphStorage.WeakGraphHandle(value: self)
+        }
         return SubgraphContext(rawValue: id)
     }
 
@@ -220,8 +339,12 @@ public final class Graph {
         assertOwnThread()
         precondition(!isInvalidated, "invalidated graph")
         let owner = parent?.id ?? currentSubgraph
-        // A shared handle keeps no table of subgraphs: the subgraph is made in the primary graph, under the parent given or the current one of the handle.
-        if let primary { return primary.makeSubgraph(parent: Subgraph(id: owner), context: context) }
+        // A shared handle keeps no table of subgraphs: allocate directly in the storage graph without checking
+        // `primary.isInvalidated`, because a shared handle stays live even after the primary handle is invalidated.
+        return storageGraph.allocateSubgraph(parent: owner, context: context)
+    }
+
+    private func allocateSubgraph(parent owner: SubgraphID, context: SubgraphContext?) -> Subgraph {
         precondition(subgraphs.isLive(owner), "makeSubgraph: the parent subgraph was invalidated")
         precondition(!subgraphs.isFalling(index: owner.index), "makeSubgraph: the parent subgraph is being invalidated")
         return Subgraph(id: subgraphs.allocate(parent: owner, context: context?.rawValue))
@@ -252,11 +375,11 @@ public final class Graph {
         // A shared handle keeps no table of subgraphs of its own: the primary graph has them.
         precondition(storageGraph.subgraphs.isLive(subgraph.id), "withCurrent: the subgraph was invalidated")
         precondition(!storageGraph.subgraphs.isFalling(index: subgraph.id.index), "withCurrent: the subgraph is being invalidated")
-        let previous = currentSubgraph
-        currentSubgraph = subgraph.id
+        let previous = storage.activeSubgraph
+        storage.activeSubgraph = subgraph.id
         let previousVisible = ThreadLocalSubgraph.exchange(subgraph.id.rawValue)
         defer {
-            currentSubgraph = previous
+            storage.activeSubgraph = previous
             ThreadLocalSubgraph.exchange(previousVisible)
         }
         return body()
@@ -477,11 +600,6 @@ public final class Graph {
     /// The non-generic end of ``makeInput(_:comparison:)``.
     @usableFromInline
     func allocateInput(_ node: NodeBox) -> AttributeID {
-        if let primary {
-            return primary.withCurrent(Subgraph(id: currentSubgraph)) {
-                primary.allocateInput(node)
-            }
-        }
         let id = allocate(node, state: NodeState.hasValue)
         changeCount &+= 1
         return id
@@ -490,23 +608,13 @@ public final class Graph {
     /// The non-generic end of the closure form of `makeRule`.
     @usableFromInline
     func allocateRule(_ node: NodeBox) -> AttributeID {
-        if let primary {
-            return primary.withCurrent(Subgraph(id: currentSubgraph)) {
-                primary.allocateRule(node)
-            }
-        }
-        return allocate(node, state: NodeState.isRule | NodeState.dirty | NodeState.pending)
+        allocate(node, state: NodeState.isRule | NodeState.dirty | NodeState.pending)
     }
 
     /// The non-generic end of the `Rule`-type form of `makeRule`.
     @usableFromInline
     func allocateTypeRule(_ node: NodeBox) -> AttributeID {
-        if let primary {
-            return primary.withCurrent(Subgraph(id: currentSubgraph)) {
-                primary.allocateTypeRule(node)
-            }
-        }
-        return allocate(node, state: NodeState.isRule | NodeState.dirty)
+        allocate(node, state: NodeState.isRule | NodeState.dirty)
     }
 
     /// Creates an indirect attribute that redirects to `source`, in the current subgraph.

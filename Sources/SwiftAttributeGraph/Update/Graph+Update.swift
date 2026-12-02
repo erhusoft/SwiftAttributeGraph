@@ -56,9 +56,6 @@ extension Graph {
     /// non-generic ``beginRead(_:)`` (see there for why).
     @inlinable
     public func value<Value>(of attribute: Attribute<Value>) -> Value {
-        if let primary {
-            return primary.value(of: attribute)
-        }
         guard let box = beginRead(attribute.id) else { return readIndirect(attribute) }
         return finishRead(box, as: Value.self)
     }
@@ -73,16 +70,17 @@ extension Graph {
     @usableFromInline
     func beginRead(_ id: AttributeID) -> NodeBox? {
         assertOwnThread()
+        let s = storage
         if let running = ThreadLocalGraph.current() {
-            precondition(running === self || running.graphTag == self.graphTag, "attribute references can't cross graph namespaces")
+            precondition(running === self || running.storage.graphTag == s.graphTag, "attribute references can't cross graph namespaces")
         }
-        precondition(table.isLive(id), "reading a dead attribute (its subgraph was invalidated)")
+        precondition(s.table.isLive(id), "reading a dead attribute (its subgraph was invalidated)")
         let index = id.index
         let n = Int(index)
-        let state = table.state[n]
+        let state = s.table.state[n]
         if state & NodeState.indirect != 0 { return nil }
         // Native drains the update callbacks only when a rule is read, never an input [O].
-        if hasAnyPendingUpdateCallback, isCountedRule(index) {
+        if s.hasAnyPendingUpdateCallback, isCountedRule(index) {
             flushUpdateCallbackIfReady()
         }
         return beginValidatedRuleRead(index: index, n: n)
@@ -106,39 +104,41 @@ extension Graph {
     /// caller takes the value out and then calls ``endRead()``.
     @usableFromInline
     func beginRuleRead(_ id: AttributeID) -> NodeBox? {
-        precondition(table.isLive(id), "reading a dead attribute (its subgraph was invalidated)")
+        let s = storage
+        precondition(s.table.isLive(id), "reading a dead attribute (its subgraph was invalidated)")
         let index = id.index
         let n = Int(index)
-        if table.state[n] & NodeState.indirect != 0 { return nil }
+        if s.table.state[n] & NodeState.indirect != 0 { return nil }
         return beginValidatedRuleRead(index: index, n: n)
     }
 
     @inline(__always)
     func beginValidatedRuleRead(index: UInt32, n: Int) -> NodeBox {
-        readEpoch &+= 1
-        let state = table.state[n]
-        if frames.isEmpty && isCountedRule(index) {
-            transactionCount &+= 1
-            if needsUpdateFlag { clearNeedsUpdateFlags() }
+        let s = storage
+        s.readEpoch &+= 1
+        let state = s.table.state[n]
+        if s.frames.isEmpty && isCountedRule(index) {
+            s.transactionCount &+= 1
+            if s.needsUpdateFlag { clearNeedsUpdateFlags() }
         }
         // Read from outside a rule, an input that has a value is not brought up to date through the edges `addInput` gave it: native returns what it
         // holds and leaves its sources alone (fuzzer seeds 1995, 24432, 62457; `ver19a3`).
-        let isPlainInput = state & NodeState.isRule == 0 && state & NodeState.hasValue != 0 && evaluatingNode == Graph.noNode
+        let isPlainInput = state & NodeState.isRule == 0 && state & NodeState.hasValue != 0 && s.evaluatingNode == Graph.noNode
         if state & NodeState.dirty != 0 && !isPlainInput {
             // Parity with Apple: a dirty input read here, even inside a resumable rule, updates synchronously.
             // Only a read made while a rule runs nests: the top-level read from outside a rule starts from the loop.
-            let nests = evaluatingNode != Graph.noNode
+            let nests = s.evaluatingNode != Graph.noNode
             if nests {
                 precondition(!nestedUpdateWouldExhaustStack(),
                              "a closure rule read a dirty input too deep for the native stack: use makeResumableRule for deep chains")
-                nestedUpdateDepth &+= 1
-                if nestedUpdateDepth > maxNestedUpdateDepth { maxNestedUpdateDepth = nestedUpdateDepth }
+                s.nestedUpdateDepth &+= 1
+                if s.nestedUpdateDepth > s.maxNestedUpdateDepth { s.maxNestedUpdateDepth = s.nestedUpdateDepth }
             }
             update(index)
-            if nests { nestedUpdateDepth &-= 1 }
+            if nests { s.nestedUpdateDepth &-= 1 }
         }
-        if evaluatingNode != Graph.noNode { recordRead(of: index) }
-        return table.box(at: index)
+        if s.evaluatingNode != Graph.noNode { recordRead(of: index) }
+        return s.table.box(at: index)
     }
 
     /// Offset projections are transparent to native graph counters: only their ultimate source can start a transaction.
@@ -422,10 +422,11 @@ extension Graph {
     public func invalidateAllValues() {
         assertOwnThread()
         precondition(!isInvalidated, "invalidated graph")
-        precondition(evaluatingNode == Graph.noNode, "invalidateAllValues(): setting value during update")
-        for n in 0..<table.slotCount {
-            guard table.isLive(index: UInt32(n)), table.state[n] & NodeState.isRule != 0 else { continue }
-            invalidateRuleValue(AnyAttribute(id: AttributeID(index: UInt32(n), generation: table.generations[n])))
+        let target = storageGraph
+        precondition(target.evaluatingNode == Graph.noNode, "invalidateAllValues(): setting value during update")
+        for n in 0..<target.table.slotCount {
+            guard target.table.isLive(index: UInt32(n)), target.table.state[n] & NodeState.isRule != 0 else { continue }
+            target.invalidateRuleValue(AnyAttribute(id: AttributeID(index: UInt32(n), generation: target.table.generations[n])))
         }
     }
 
@@ -491,10 +492,6 @@ extension Graph {
     /// `Optional<Value>` and copied the old and new values through value witnesses [O].
     @inlinable
     public func setValue<Value>(_ value: Value, for attribute: Attribute<Value>) {
-        if let primary {
-            primary.setValue(value, for: attribute)
-            return
-        }
         guard let box = beginWrite(attribute.id) else { return setValueSlowly(value, for: attribute) }
         #if DEBUG && !SAG_UNCHECKED
         guard let node = box as? TypedNode<Value> else {
@@ -588,75 +585,76 @@ extension Graph {
             return
         }
         let base = frames.count
+        let s = storage
         // An indirect attribute is transparent: the update it starts is counted when it reaches its first rule.
         if base == 0 {
-            if table.state[Int(root)] & NodeState.indirect != 0 || table.box(at: root).isOffsetAttribute {
-                countsUpdateOnNextRule = true
-            } else { updateCount &+= 1 }
+            if s.table.state[Int(root)] & NodeState.indirect != 0 || s.table.box(at: root).isOffsetAttribute {
+                s.countsUpdateOnNextRule = true
+            } else { s.updateCount &+= 1 }
         }
         defer {
-            countsUpdateOnNextRule = false
-            if base == 0, !outputScratch.isEmpty { outputScratch.removeAll() }
+            s.countsUpdateOnNextRule = false
+            if base == 0, !s.outputScratch.isEmpty { s.outputScratch.removeAll() }
         }
         push(root)
-        outer: while frames.count > base {
-            let top = frames.count - 1
-            let node = frames[top].node
+        outer: while s.frames.count > base {
+            let top = s.frames.count - 1
+            let node = s.frames[top].node
             let n = Int(node)
-            if frames[top].isCancelled {
+            if s.frames[top].isCancelled {
                 // Native pops a cancelled frame and only clears its updating bit: the node keeps the dirty and pending bits it had (`ver39`, 4b: 89, not 91).
-                table.state[n] = table.state[n] & ~NodeState.evaluating
-                frames.removeLast()
+                s.table.state[n] = s.table.state[n] & ~NodeState.evaluating
+                s.frames.removeLast()
                 continue
             }
-            if frames[top].next < 0 {
+            if s.frames[top].next < 0 {
                 advanceResumable(top: top, firstStep: false)
                 continue
             }
-            var mustRun = table.state[n] & NodeState.hasValue == 0 || table.state[n] & NodeState.pending != 0
-                || frames[top].inputChanged
+            var mustRun = s.table.state[n] & NodeState.hasValue == 0 || s.table.state[n] & NodeState.pending != 0
+                || s.frames[top].inputChanged
 
-            var i = Int(frames[top].next)
+            var i = Int(s.frames[top].next)
             // Common case: no partial edge comparator on this node and no offset attribute in the graph, so any changed
             // version means "must run" and the scan needs no dictionary lookup.
-            if offsetIndirects.isEmpty && (edgeComparators.isEmpty || edgeComparators[node] == nil) {
-                var scan = table.scanInputs(of: n, from: i)
+            if s.offsetIndirects.isEmpty && (s.edgeComparators.isEmpty || s.edgeComparators[node] == nil) {
+                var scan = s.table.scanInputs(of: n, from: i)
                 if scan.changed { mustRun = true }
                 // Native `UpdateStack::update` does not bring up to date an input whose subgraph waits to be invalidated: it counts it as
                 // changed and goes on (fuzzer seeds 76354, 127117; decompiled 15.8.3).
-                while scan.stop < table.inputs[n].count,
-                      Graph.isSkippedInput(table, subgraphs, table.inputs[n][scan.stop].source) {
+                while scan.stop < s.table.inputs[n].count,
+                      Graph.isSkippedInput(s.table, s.subgraphs, s.table.inputs[n][scan.stop].source) {
                     mustRun = true
-                    scan = table.scanInputs(of: n, from: scan.stop + 1)
+                    scan = s.table.scanInputs(of: n, from: scan.stop + 1)
                     if scan.changed { mustRun = true }
                 }
-                if scan.stop < table.inputs[n].count {
-                    frames[top].next = Int32(scan.stop)
-                    frames[top].inputChanged = mustRun
-                    push(table.inputs[n][scan.stop].source)
+                if scan.stop < s.table.inputs[n].count {
+                    s.frames[top].next = Int32(scan.stop)
+                    s.frames[top].inputChanged = mustRun
+                    push(s.table.inputs[n][scan.stop].source)
                     continue outer
                 }
             } else {
-                while i < table.inputs[n].count {
-                    let edge = table.inputs[n][i]
+                while i < s.table.inputs[n].count {
+                    let edge = s.table.inputs[n][i]
                     let source = Int(edge.source)
-                    if table.state[source] & NodeState.dirty != 0 {
-                        if Graph.isSkippedInput(table, subgraphs, edge.source) {
+                    if s.table.state[source] & NodeState.dirty != 0 {
+                        if Graph.isSkippedInput(s.table, s.subgraphs, edge.source) {
                             mustRun = true
                             i += 1
                             continue
                         }
-                        frames[top].next = Int32(i)
-                        frames[top].inputChanged = mustRun
+                        s.frames[top].next = Int32(i)
+                        s.frames[top].inputChanged = mustRun
                         push(edge.source)
                         continue outer
                     }
-                    if table.versions[source] != edge.seenVersion {
-                        if edgeComparators[node]?[edge.source] != nil || hasOffsetInChain(edge.source) {
-                            if stickyChangedEdges[node]?.contains(edge.source) == true {
+                    if s.table.versions[source] != edge.seenVersion {
+                        if s.edgeComparators[node]?[edge.source] != nil || hasOffsetInChain(edge.source) {
+                            if s.stickyChangedEdges[node]?.contains(edge.source) == true {
                                 mustRun = true
                             } else {
-                                table.inputs[n][i].seenVersion = table.versions[source]
+                                s.table.inputs[n][i].seenVersion = s.table.versions[source]
                             }
                         } else {
                             mustRun = true
@@ -666,125 +664,128 @@ extension Graph {
                 }
             }
 
-            if table.state[n] & NodeState.indirect != 0 {
-                if let box = table.box(at: node) as? AnyIndirectNode {
-                    let s = Int(box.source.index)
-                    if table.state[s] & NodeState.dirty != 0 {
-                        frames[top].next = Int32(table.inputs[n].count)
-                        frames[top].inputChanged = mustRun
+            if s.table.state[n] & NodeState.indirect != 0 {
+                if let box = s.table.box(at: node) as? AnyIndirectNode {
+                    let src = Int(box.source.index)
+                    if s.table.state[src] & NodeState.dirty != 0 {
+                        s.frames[top].next = Int32(s.table.inputs[n].count)
+                        s.frames[top].inputChanged = mustRun
                         push(box.source.index)
                         continue outer
                     }
-                    let currentSourceVersion = table.versions[s]
+                    let currentSourceVersion = s.table.versions[src]
                     let sourceChanged = box.sourceRedirected || currentSourceVersion != box.sourceSeenVersion
                     box.sourceSeenVersion = currentSourceVersion
                     box.sourceRedirected = false
-                    for idx in table.inputs[n].indices {
-                        let edgeSource = Int(table.inputs[n][idx].source)
-                        table.inputs[n][idx].seenVersion = table.versions[edgeSource]
+                    for idx in s.table.inputs[n].indices {
+                        let edgeSource = Int(s.table.inputs[n][idx].source)
+                        s.table.inputs[n][idx].seenVersion = s.table.versions[edgeSource]
                     }
                     if sourceChanged {
-                        globalVersion &+= 1
-                        table.versions[n] &+= 1
+                        s.globalVersion &+= 1
+                        s.table.versions[n] &+= 1
                     }
                 }
-                table.state[n] &= ~(NodeState.dirty | NodeState.evaluating | NodeState.pending)
+                s.table.state[n] &= ~(NodeState.dirty | NodeState.evaluating | NodeState.pending)
                 settleStaysDirty(node)
-                frames.removeLast()
+                s.frames.removeLast()
                 continue
             }
 
             if mustRun {
-                if table.state[n] & NodeState.resumable != 0 {
+                if s.table.state[n] & NodeState.resumable != 0 {
                     advanceResumable(top: top, firstStep: true)
                     continue
                 }
                 run(node)
             } else {
-                table.state[n] &= ~(NodeState.dirty | NodeState.evaluating | NodeState.selfModified)
+                s.table.state[n] &= ~(NodeState.dirty | NodeState.evaluating | NodeState.selfModified)
                 settleStaysDirty(node)
             }
-            frames.removeLast()
+            s.frames.removeLast()
         }
     }
 
     func push(_ node: UInt32) {
+        let s = storage
         let n = Int(node)
-        precondition(table.state[n] & NodeState.evaluating == 0,
+        precondition(s.table.state[n] & NodeState.evaluating == 0,
                      "cycle detected: an attribute depends on itself through its own rule")
-        table.state[n] |= NodeState.evaluating
+        s.table.state[n] |= NodeState.evaluating
         // A node without a value that is first evaluated inside another update counts as one more update.
-        if table.state[n] & NodeState.indirect == 0 && !table.box(at: node).isOffsetAttribute {
-            if countsUpdateOnNextRule {
-                countsUpdateOnNextRule = false
-                updateCount &+= 1
-            } else if !frames.isEmpty && table.state[n] & NodeState.hasValue == 0 {
-                updateCount &+= 1
+        if s.table.state[n] & NodeState.indirect == 0 && !s.table.box(at: node).isOffsetAttribute {
+            if s.countsUpdateOnNextRule {
+                s.countsUpdateOnNextRule = false
+                s.updateCount &+= 1
+            } else if !s.frames.isEmpty && s.table.state[n] & NodeState.hasValue == 0 {
+                s.updateCount &+= 1
             }
         }
-        frames.append(UpdateFrame(node: node, next: 0))
+        s.frames.append(UpdateFrame(node: node, next: 0))
     }
 
     /// Runs the rule of a node, rebuilds its input edges from what it read and bumps its version if the value changed.
     private func run(_ node: UInt32) {
+        let s = storage
         let n = Int(node)
-        table.beginRun(of: n)
+        s.table.beginRun(of: n)
 
-        let previousNode = evaluatingNode
-        evaluatingNode = node
+        let previousNode = s.evaluatingNode
+        s.evaluatingNode = node
         // A run nested in a rule of this graph finds the thread-local slot already holding this graph: it is read, and
         // written (and restored) only when it holds something else. Swapping it unconditionally cost three
         // thread-local calls per run, and `pthread_get/setspecific` were 6 % of the `diamond-layers` profile [O].
         let previousGraph = ThreadLocalGraph.current()
         let swapsGraph = previousGraph !== self
         if swapsGraph { ThreadLocalGraph.set(self) }
-        let previousSubgraph = currentSubgraph
-        let owner = table.owner(at: node)
-        if !subgraphs.isLive(currentSubgraph) || subgraphs.isFalling(index: currentSubgraph.index) {
-            currentSubgraph = subgraphForCreating(in: owner)
+        let previousSubgraph = s.activeSubgraph
+        let owner = s.table.owner(at: node)
+        let active = s.activeSubgraph ?? rootSubgraph.id
+        if !s.subgraphs.isLive(active) || s.subgraphs.isFalling(index: active.index) {
+            s.activeSubgraph = subgraphForCreating(in: owner)
         }
 
-        recalculationCount &+= 1
-        var changed = table.box(at: node).evaluate(in: self, node: node)
-        if !outputWrites.isEmpty, outputWrites.remove(node) != nil { changed = true }
+        s.recalculationCount &+= 1
+        var changed = s.table.box(at: node).evaluate(in: self, node: node)
+        if !s.outputWrites.isEmpty, s.outputWrites.remove(node) != nil { changed = true }
 
-        currentSubgraph = previousSubgraph
+        s.activeSubgraph = previousSubgraph
         if swapsGraph { ThreadLocalGraph.set(previousGraph) }
-        evaluatingNode = previousNode
+        s.evaluatingNode = previousNode
 
-        if !frames.isEmpty, frames[frames.count - 1].isCancelled {
+        if !s.frames.isEmpty, s.frames[s.frames.count - 1].isCancelled {
             // Native `UpdateStack::update` leaves a cancelled node dirty, clears its pending bit and keeps the `changed` bit of its input edges
             // (decompiled 15.8.3; `ver39`): the node runs again on the next read only if an edge was changed when the run began, which includes the
             // edges of a rule that had no value, and a rule that read nothing, or whose inputs had not changed, stays clean.
             // The edges that were changed keep that: the version they saw is made to differ from the current one, so the next read finds them changed
             // and runs the rule, with no pending bit (native reports 89 for a cancelled rule, not 91).
-            table.inputs[n].withUnsafeMutableBufferPointer { edges in
+            s.table.inputs[n].withUnsafeMutableBufferPointer { edges in
                 for i in edges.indices where edges[i].changed {
-                    edges[i].seenVersion = table.versions[Int(edges[i].source)] &- 1
+                    edges[i].seenVersion = s.table.versions[Int(edges[i].source)] &- 1
                 }
             }
-            table.state[n] = (table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | NodeState.hasValue
+            s.table.state[n] = (s.table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | NodeState.hasValue
             // The value the rule returned is stored as usual, so a reader sees it as changed (`ver39`, 4a with a parent).
             if changed {
-                globalVersion &+= 1
-                changeCount &+= 1
-                table.versions[n] &+= 1
+                s.globalVersion &+= 1
+                s.changeCount &+= 1
+                s.table.versions[n] &+= 1
             }
             return
         }
 
         pruneEdges(of: node)
-        if table.state[n] & NodeState.hasValue == 0 {
+        if s.table.state[n] & NodeState.hasValue == 0 {
             // Native allocates the room for the value of a rule in the page when it first runs.
-            let (size, alignment) = table.box(at: node).layoutOfValue
-            _ = subgraphs.allocateInZone(of: owner, size: size, alignment: alignment)
+            let (size, alignment) = s.table.box(at: node).layoutOfValue
+            _ = s.subgraphs.allocateInZone(of: owner, size: size, alignment: alignment)
         }
-        table.state[n] = (table.state[n] & ~(NodeState.dirty | NodeState.evaluating | NodeState.pending | NodeState.selfModified))
+        s.table.state[n] = (s.table.state[n] & ~(NodeState.dirty | NodeState.evaluating | NodeState.pending | NodeState.selfModified))
             | NodeState.hasValue
         if changed {
-            globalVersion &+= 1
-            changeCount &+= 1
-            table.versions[n] &+= 1
+            s.globalVersion &+= 1
+            s.changeCount &+= 1
+            s.table.versions[n] &+= 1
         }
         settleStaysDirty(node)
     }

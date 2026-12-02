@@ -32,7 +32,7 @@ extension Subgraph {
             let graph = subgraph.graph
             graph.assertOwnThread()
             precondition(graph.isValid(subgraph), "Subgraph.current: the subgraph was invalidated")
-            graph.currentSubgraph = subgraph.id
+            graph.storage.activeSubgraph = subgraph.id
             ThreadLocalSubgraph.exchange(subgraph.id.rawValue)
         }
     }

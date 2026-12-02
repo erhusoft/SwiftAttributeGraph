@@ -94,4 +94,29 @@ import Testing
         scope.invalidate()
         #expect(graph.nodeCount == 0)
     }
+
+    @Test func nestedCrossContextEvaluationReportsEveryActiveContextAsUpdating() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let g3 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        var observed: (UInt64, UInt64, UInt64, UInt64) = (0, 0, 0, 0)
+        let rB = s2.apply {
+            g2.makeRule {
+                observed = (
+                    g1.counter(for: .contextThreadUpdating),
+                    g2.counter(for: .contextThreadUpdating),
+                    g3.counter(for: .contextThreadUpdating),
+                    g1.counter(for: .threadUpdating)
+                )
+                return 42
+            }
+        }
+        let rA = s1.apply { g1.makeRule { rB.value + 1 } }
+        #expect(rA.value == 43)
+        withExtendedLifetime((g1, g2, g3, s1, s2)) {
+            #expect(observed == (1, 1, 0, 1))
+        }
+    }
 }

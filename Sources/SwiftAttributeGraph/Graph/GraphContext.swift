@@ -11,7 +11,8 @@
 /// (`AGGraphSetInvalidationCallback`), `needsUpdate` flag (as seen by ``counter(for:)``), and subgraphs; they all share
 /// the graph's attributes, counters and ``graphID`` [O].
 public final class GraphContext {
-    private weak var graph: Graph?
+    private weak var storage: GraphStorage?
+    private var graph: Graph? { storage?.anyLiveHandle() }
     let id: UInt32
     /// Process-wide number of this context, from the counter shared with graph IDs (`contextID` of
     /// `AGGraphGetCounter`): the default context of a graph is `graphID + 1`; a shared context takes the next number of
@@ -33,17 +34,19 @@ public final class GraphContext {
     var needsUpdate = false
     private(set) var isInvalidated = false
 
-    init(graph: Graph, id: UInt32, contextID: UInt64, subgraphContext: SubgraphContext) {
-        self.graph = graph
+    init(storage: GraphStorage, id: UInt32, contextID: UInt64, subgraphContext: SubgraphContext) {
+        self.storage = storage
         self.id = id
         self.contextID = contextID
-        self.graphID = graph.graphCounterID
+        self.graphID = storage.graphCounterID
         self.subgraphContext = subgraphContext
     }
 
     deinit {
-        if !isInvalidated, let graph {
-            graph.invalidateContext(self)
+        if !isInvalidated, let storage {
+            withExtendedLifetime(storage) {
+                storage.anyLiveHandle().invalidateContext(self)
+            }
         }
     }
 
@@ -115,10 +118,15 @@ public final class GraphContext {
     public func invalidate() {
         guard !isInvalidated else { return }
         isInvalidated = true
-        updateCallback = nil
-        invalidationCallback = nil
-        needsUpdate = false
-        counterNeedsUpdate = false
-        graph?.invalidateContext(self)
+        // Pin `storage` across callback clearing and subgraph invalidation: a callback may hold the last strong
+        // `Graph` handle, and `registryGraph` does not strongly retain `storage`.
+        let storage = self.storage
+        withExtendedLifetime(storage) {
+            updateCallback = nil
+            invalidationCallback = nil
+            needsUpdate = false
+            counterNeedsUpdate = false
+            storage?.anyLiveHandle().invalidateContext(self)
+        }
     }
 }

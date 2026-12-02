@@ -57,11 +57,6 @@ extension Graph {
     }
 
     func allocateEmptyInput(_ node: NodeBox) -> AttributeID {
-        if let primary {
-            return primary.withCurrent(Subgraph(id: currentSubgraph)) {
-                primary.allocateEmptyInput(node)
-            }
-        }
         let id = allocate(node, state: NodeState.dirty | NodeState.pending)
         changeCount &+= 1
         return id

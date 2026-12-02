@@ -82,4 +82,72 @@ import Testing
         #expect(Graph.graph(of: attribute!.erased) == nil)
         #expect(Graph.graph(of: subgraph!) == nil)
     }
+
+    @Test func sharedHandlesResolveToTheirOwnPublicGraphHandle() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let g3 = Graph(shared: g1)
+
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        let s3 = Subgraph(graph: g3)
+
+        let a1 = s1.apply { Attribute(value: 1) }
+        let a2 = s2.apply { Attribute(value: 2) }
+        let a3 = s3.apply { Attribute(value: 3) }
+
+        #expect(s1.graph === g1)
+        #expect(a1.graph === g1)
+        #expect(a1.erased.graph === g1)
+        #expect(Graph.graph(of: a1.erased) === g1)
+
+        #expect(s2.graph === g2 && s2.graph !== g1)
+        #expect(a2.graph === g2 && a2.graph !== g1)
+        #expect(Graph.graph(of: s2) === g2)
+        #expect(Graph.graph(of: a2.erased) === g2)
+
+        #expect(s3.graph === g3 && s3.graph !== g1 && s3.graph !== g2)
+        #expect(a3.graph === g3 && a3.graph !== g1 && a3.graph !== g2)
+
+        // Adding s2 as a child of s1 does not change s2/a2's owning handle.
+        s1.addChild(s2)
+        #expect(s2.graph === g2)
+        #expect(a2.graph === g2)
+
+        // Invalidating g1 keeps g3's independent subgraph/attribute resolving to g3.
+        g1.invalidate()
+        #expect(s3.graph === g3)
+        #expect(a3.graph === g3)
+    }
+
+    @Test func sharedHandleIdentitySurvivesPrimaryARCReleaseAndSlotReuse() {
+        weak var weakG1: Graph?
+        var g2: Graph!
+        var s2: Subgraph!
+        var a2: Attribute<Int>!
+        do {
+            let g1 = Graph()
+            weakG1 = g1
+            g2 = Graph(shared: g1)
+            s2 = Subgraph(graph: g2)
+            a2 = s2.apply { Attribute(value: 42) }
+        }
+        #expect(weakG1 == nil)
+        #expect(s2.graph === g2)
+        #expect(a2.graph === g2)
+        #expect(a2.value == 42)
+
+        // Recycle slots on g2 after primary handle release and verify identity still resolves to g2.
+        for i in 0..<256 {
+            let child = Subgraph(graph: g2)
+            let attr = child.apply { Attribute(value: i) }
+            #expect(child.graph === g2)
+            #expect(attr.graph === g2)
+            child.invalidate()
+            #expect(Graph.graph(of: attr.erased) == nil)
+            #expect(Graph.graph(of: child) == nil)
+        }
+        #expect(s2.graph === g2)
+        #expect(a2.graph === g2)
+    }
 }

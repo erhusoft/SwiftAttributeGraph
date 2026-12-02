@@ -49,32 +49,34 @@ extension Graph {
     /// Rules outside the set that read what it owned have those input edges detached, keeping their cached value until
     /// another live input dirties them (matching native AttributeGraph).
     public func invalidate(_ subgraph: Subgraph) {
-        assertOwnThread()
-        precondition(subgraph != rootSubgraph, "invalidate: the root subgraph cannot be invalidated")
-        // Invalidating a subgraph that is already gone does nothing, as native AttributeGraph does (oracle scenario
-        // `subgraph-single-observer`: the second invalidation runs no observer and does not trap).
-        guard subgraphs.isLive(subgraph.id) else { return }
-        if subgraphs.isFalling(index: subgraph.id.index) { return }
+        withExtendedLifetime(storage) {
+            assertOwnThread()
+            precondition(subgraph != storage.rootSubgraph, "invalidate: the root subgraph cannot be invalidated")
+            // Invalidating a subgraph that is already gone does nothing, as native AttributeGraph does (oracle scenario
+            // `subgraph-single-observer`: the second invalidation runs no observer and does not trap).
+            guard subgraphs.isLive(subgraph.id) else { return }
+            if subgraphs.isFalling(index: subgraph.id.index) { return }
 
-        // Native `AG::Subgraph::invalidate_and_delete_` unlinks the subgraph from each of its parents with `remove_child`
-        // (swap-remove) before anything else, so the parents keep the swap-remove sibling order (oracle scenarios
-        // `child-death-middle-then-invalidate-parent` and `child-death-first-then-invalidate-parent`).
-        for parent in subgraphs.parents(of: subgraph.id.index) {
-            subgraphs.removeChild(subgraph.id.index, from: parent)
-        }
+            // Native `AG::Subgraph::invalidate_and_delete_` unlinks the subgraph from each of its parents with `remove_child`
+            // (swap-remove) before anything else, so the parents keep the swap-remove sibling order (oracle scenarios
+            // `child-death-middle-then-invalidate-parent` and `child-death-first-then-invalidate-parent`).
+            for parent in subgraphs.parents(of: subgraph.id.index) {
+                subgraphs.removeChild(subgraph.id.index, from: parent)
+            }
 
-        if evaluatingNode != Graph.noNode || isInvalidating || deferringSubgraphInvalidationDepth > 0 {
-            // Only the requested subgraph reads as invalidated until the request is delivered: its children stay valid, and dropping the
-            // handle of one of them delivers the pending requests (oracle scenarios `ver14b1a` to `ver14b1d`, `ver14b2`).
-            // Native `invalidate_and_delete_` only unlinks the subgraph from its parents (done above), pushes it on the pending stack and marks it;
-            // the children and their other parents are touched when the request is delivered (`invalidate_now`).
-            subgraphs.setFalling(index: subgraph.id.index, true)
-            deferredInvalidations.append(subgraph)
-            return
+            if evaluatingNode != Graph.noNode || isInvalidating || deferringSubgraphInvalidationDepth > 0 {
+                // Only the requested subgraph reads as invalidated until the request is delivered: its children stay valid, and dropping the
+                // handle of one of them delivers the pending requests (oracle scenarios `ver14b1a` to `ver14b1d`, `ver14b2`).
+                // Native `invalidate_and_delete_` only unlinks the subgraph from its parents (done above), pushes it on the pending stack and marks it;
+                // the children and their other parents are touched when the request is delivered (`invalidate_now`).
+                subgraphs.setFalling(index: subgraph.id.index, true)
+                deferredInvalidations.append(subgraph)
+                return
+            }
+            perform(subgraph)
+            flushDeferredInvalidations()
+            runCachePass()
         }
-        perform(subgraph)
-        flushDeferredInvalidations()
-        runCachePass()
     }
 
     /// Defers the physical freeing and observer callbacks of any ``invalidate(_:)`` calls executed inside `body` until
@@ -193,19 +195,14 @@ extension Graph {
         flushNotifications()
     }
 
-    /// Invalidates the entire graph (`AGGraphInvalidate` in native AttributeGraph).
+    /// Invalidates this graph handle's context (`AGGraphInvalidate` in native AttributeGraph).
     ///
-    /// Once invalidated, subsequent operations on the graph reject with `"invalidated graph"`.
+    /// Subgraphs belonging to this handle's context are invalidated while sibling shared contexts remain live.
+    /// Once invalidated, subsequent operations on this handle reject with `"invalidated graph"`.
     public func invalidate() {
         assertOwnThread()
         guard !isInvalidated else { return }
         isInvalidated = true
-
-        // Clean up contexts and subgraphs.
-        for entry in updateContexts {
-            if let ctx = entry.value, !ctx.isInvalidated {
-                invalidateContext(ctx)
-            }
-        }
+        currentContext.invalidate()
     }
 }

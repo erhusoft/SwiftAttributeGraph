@@ -3,7 +3,7 @@ extension Graph {
     /// ``GraphContext/contextID`` is `graphID + 1` [O]. Subgraphs not created through another context belong to it.
     public var defaultContext: GraphContext {
         assertOwnThread()
-        return defaultUpdateContext
+        return currentContext
     }
 
     /// Creates a second context over this same graph (`AGGraphCreateShared(graph)` in native AttributeGraph).
@@ -16,7 +16,7 @@ extension Graph {
         precondition(nextGraphContextID != UInt32.max, "makeSharedContext: context ID space exhausted")
         let id = nextGraphContextID
         nextGraphContextID += 1
-        let ctx = GraphContext(graph: self, id: id, contextID: GraphRegistry.reserveCounterID(),
+        let ctx = GraphContext(storage: storage, id: id, contextID: GraphRegistry.reserveCounterID(),
                                subgraphContext: makeSubgraphContext())
         updateContexts.removeAll { $0.value == nil }
         updateContexts.append(WeakGraphContext(value: ctx))
@@ -37,30 +37,33 @@ extension Graph {
     public func graphContext(of subgraph: Subgraph) -> GraphContext {
         assertOwnThread()
         precondition(subgraphs.isLive(subgraph.id), "graphContext(of:): the subgraph was invalidated")
-        return graphContext(forSubgraphContext: subgraphs.context(of: subgraph.id.index))
+        return graphContext(forSubgraphContext: subgraphs.context(of: subgraph.id.index)) ?? currentContext
     }
 
     /// The context of the subgraph that owns `attribute` (what native shows as the graph object of the attribute [O]).
     public func graphContext<Value>(of attribute: Attribute<Value>) -> GraphContext {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "graphContext(of:): the attribute is dead")
-        return graphContext(forSubgraphContext: subgraphs.context(of: table.owner(at: attribute.id.index)))
+        return graphContext(forSubgraphContext: subgraphs.context(of: table.owner(at: attribute.id.index))) ?? currentContext
     }
 
-    /// The context that owns the subgraph context with this raw value; the default one if none does.
-    func graphContext(forSubgraphContext raw: UInt32) -> GraphContext {
-        if raw != SubgraphTable.defaultContext {
-            for entry in updateContexts {
-                if let ctx = entry.value, ctx.subgraphContext.rawValue == raw { return ctx }
+    /// The context that owns the subgraph context with this raw value, or the default context if live.
+    func graphContext(forSubgraphContext raw: UInt32) -> GraphContext? {
+        for entry in updateContexts {
+            if let ctx = entry.value, ctx.subgraphContext.rawValue == raw { return ctx }
+        }
+        return storage.defaultContextRef
+    }
+
+    /// Whether any active evaluation frame belongs to a subgraph of `context` (`AG::Graph::is_context_updating`).
+    func isRunning(in context: GraphContext) -> Bool {
+        let target = context.subgraphContext.rawValue
+        for frame in frames.reversed() {
+            if subgraphs.context(of: table.owner(at: frame.node)) == target {
+                return true
             }
         }
-        return defaultUpdateContext
-    }
-
-    /// Whether the innermost running rule belongs to a subgraph of `context`.
-    func isRunning(in context: GraphContext) -> Bool {
-        guard let frame = frames.last else { return false }
-        return graphContext(forSubgraphContext: subgraphs.context(of: table.owner(at: frame.node))) === context
+        return false
     }
 
     /// Lowers the graph's `needsUpdate` and every context's `contextNeedsUpdate` (a top-level rule read does, from any
@@ -71,25 +74,27 @@ extension Graph {
     }
 
     func invalidateContext(_ context: GraphContext) {
-        assertOwnThread()
-        context.updateCallback = nil
-        context.invalidationCallback = nil
-        context.needsUpdate = false
-        refreshHasAnyInvalidationCallback()
-        refreshHasAnyPendingUpdateCallback()
-        let targetCtx = context.subgraphContext.rawValue
-        for index in 0..<subgraphs.slotCount {
-            let sgID = subgraphs.id(at: UInt32(index))
-            guard subgraphs.isLive(sgID),
-                  !subgraphs.isFalling(index: UInt32(index)),
-                  subgraphs.context(of: UInt32(index)) == targetCtx else { continue }
-            let sg = Subgraph(id: sgID)
-            if sg != rootSubgraph {
-                invalidate(sg)
+        withExtendedLifetime(storage) {
+            assertOwnThread()
+            context.updateCallback = nil
+            context.invalidationCallback = nil
+            context.needsUpdate = false
+            refreshHasAnyInvalidationCallback()
+            refreshHasAnyPendingUpdateCallback()
+            let targetCtx = context.subgraphContext.rawValue
+            for index in 0..<subgraphs.slotCount {
+                let sgID = subgraphs.id(at: UInt32(index))
+                guard subgraphs.isLive(sgID),
+                      !subgraphs.isFalling(index: UInt32(index)),
+                      subgraphs.context(of: UInt32(index)) == targetCtx else { continue }
+                let sg = Subgraph(id: sgID)
+                if sg != storage.rootSubgraph {
+                    invalidate(sg)
+                }
             }
+            // Native `Context::~Context` calls `invalidate_subgraphs`.
+            flushDeferredInvalidations()
         }
-        // Native `Context::~Context` calls `invalidate_subgraphs`.
-        flushDeferredInvalidations()
     }
 
     func refreshHasAnyInvalidationCallback() {
@@ -120,20 +125,20 @@ extension Graph {
         get {
             assertOwnThread()
             precondition(!isInvalidated, "invalidated graph")
-            return defaultUpdateContext.context
+            return currentContext.context
         }
         set {
             assertOwnThread()
             precondition(!isInvalidated, "invalidated graph")
-            defaultUpdateContext.context = newValue
+            currentContext.context = newValue
         }
     }
 
-    /// Registers a cross-context invalidation callback on the graph's default context (`AGGraphSetInvalidationCallback`
+    /// Registers a cross-context invalidation callback on this handle's context (`AGGraphSetInvalidationCallback`
     /// in native AttributeGraph [O]).
     public func setInvalidationCallback(_ callback: ((AnyAttribute) -> Void)?) {
         assertOwnThread()
-        defaultUpdateContext.setInvalidationCallback(callback)
+        currentContext.setInvalidationCallback(callback)
     }
 
     /// Registers a callback on the graph's default context, invoked when the graph transitions from clean to needing an

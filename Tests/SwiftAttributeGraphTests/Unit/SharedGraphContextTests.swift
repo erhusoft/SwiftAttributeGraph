@@ -354,4 +354,48 @@ import Testing
         graph.setValue(60, for: a)
         #expect(ev2.isEmpty)
     }
+
+    @Test func contextInvalidationAndDeinitStaySafeWhenCallbackHoldsLastStrongGraphHandle() {
+        // Case 1: explicit `invalidate()` while `invalidationCallback` holds the last strong `Graph` handle.
+        weak var weakGraph1: Graph?
+        var sg1ObserverFired = false
+        var c1: GraphContext?
+        do {
+            let graph = Graph()
+            weakGraph1 = graph
+            let shared = graph.makeSharedContext()
+            let sg = shared.makeSubgraph()
+            _ = graph.withCurrent(sg) { graph.makeInput(1) }
+            _ = sg.addObserver { sg1ObserverFired = true }
+            shared.setInvalidationCallback { _ in _ = graph.nodeCount }
+            c1 = shared
+        }
+        #expect(weakGraph1 != nil)
+        c1?.invalidate()
+        #expect(sg1ObserverFired)
+        #expect(weakGraph1 == nil)
+        c1 = nil
+
+        // Case 2: ARC `deinit` of `GraphContext` while `invalidationCallback` holds the last strong `Graph` handle.
+        weak var weakGraph2: Graph?
+        var sg2ObserverFired = false
+        do {
+            var c2: GraphContext?
+            do {
+                let graph = Graph()
+                weakGraph2 = graph
+                let shared = graph.makeSharedContext()
+                let sg = shared.makeSubgraph()
+                _ = graph.withCurrent(sg) { graph.makeInput(2) }
+                _ = sg.addObserver { sg2ObserverFired = true }
+                shared.setInvalidationCallback { _ in _ = graph.nodeCount }
+                c2 = shared
+            }
+            #expect(weakGraph2 != nil)
+            c2 = nil
+            _ = c2
+        }
+        #expect(sg2ObserverFired)
+        #expect(weakGraph2 == nil)
+    }
 }

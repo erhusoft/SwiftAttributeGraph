@@ -67,13 +67,12 @@ extension Graph {
             if state & NodeState.observed != 0 { queueNotification(node) }
             if state & NodeState.hasCrossContextInput != 0 && !table.outputs[n].isEmpty {
                 let consumerSubgraphCtx = subgraphs.context(of: owner)
-                if consumerSubgraphCtx != originSubgraphCtx {
-                    let ctx = graphContext(forSubgraphContext: consumerSubgraphCtx)
-                    if !ctx.isInvalidated && ctx.lastInvalidationEpoch != readEpoch {
-                        ctx.lastInvalidationEpoch = readEpoch
-                        if let cb = ctx.invalidationCallback {
-                            withoutUpdate { cb(originAttr) }
-                        }
+                if consumerSubgraphCtx != originSubgraphCtx,
+                   let ctx = graphContext(forSubgraphContext: consumerSubgraphCtx),
+                   !ctx.isInvalidated && ctx.lastInvalidationEpoch != readEpoch {
+                    ctx.lastInvalidationEpoch = readEpoch
+                    if let cb = ctx.invalidationCallback {
+                        withoutUpdate { cb(originAttr) }
                     }
                 }
             }

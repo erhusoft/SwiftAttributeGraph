@@ -15,20 +15,22 @@ extension Graph {
     /// - Dedicated root subgraph: `rootSubgraph` (scoped to the handle's `subgraphContext`)
     /// - Callbacks and observation routing: `onInvalidation` / `onUpdate` operate on the handle's own `activeContext`
     public convenience init(shared: Graph) {
-        let underlying = shared.primary ?? shared
-        let ctx = underlying.makeSharedContext()
-        let root = underlying.subgraphs.allocate(parent: nil, context: ctx.subgraphContext.rawValue)
-        self.init(sharedPrimary: underlying, context: ctx, rootSubgraph: Subgraph(id: root))
+        let sharedStorage = shared.storage
+        let ctx = shared.makeSharedContext()
+        let root = sharedStorage.subgraphs.allocate(parent: nil, context: ctx.subgraphContext.rawValue)
+        self.init(sharedStorage: sharedStorage, context: ctx, rootSubgraph: Subgraph(id: root))
     }
 
     /// The active context of this graph handle.
     public var currentContext: GraphContext {
-        activeContext ?? defaultUpdateContext
+        if let activeContext { return activeContext }
+        if let existing = storage.defaultContextRef { return existing }
+        preconditionFailure("currentContext: no active context on internal graph view")
     }
 
-    /// Resolves the storage graph for this handle (self if primary, or primary).
+    /// Resolves the storage graph view for this handle.
     @inline(__always)
     var storageGraph: Graph {
-        primary ?? self
+        self
     }
 }

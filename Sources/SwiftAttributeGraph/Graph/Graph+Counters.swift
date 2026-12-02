@@ -65,9 +65,6 @@ extension Graph {
     /// `docs/AUDITORIA-PARIDAD-MOTOR.md`.
     public func counter(for query: CounterQueryType) -> UInt64 {
         assertOwnThread()
-        if primary != nil {
-            return currentContext.counter(for: query)
-        }
         switch query {
         case .nodes: return UInt64(table.liveCount - table.liveIndirectCount)
         case .transactions: return transactionCount
@@ -76,12 +73,16 @@ extension Graph {
         case .createdNodes: return createdNodeCount - UInt64(table.createdIndirectCount)
         case .subgraphs: return UInt64(subgraphs.liveCount - 1)
         case .createdSubgraphs: return UInt64(subgraphs.createdCount - 1)
-        case .contextID: return graphCounterID + 1
+        case .contextID: return activeContext?.contextID ?? (graphCounterID + 1)
         case .graphID: return graphCounterID
         case .threadUpdating: return frames.isEmpty ? 0 : 1
-        case .contextThreadUpdating: return isRunning(in: defaultUpdateContext) ? 1 : 0
+        case .contextThreadUpdating:
+            guard let ctx = activeContext ?? storage.defaultContextRef else { return 0 }
+            return isRunning(in: ctx) ? 1 : 0
         case .needsUpdate: return needsUpdateFlag ? 1 : 0
-        case .contextNeedsUpdate: return defaultUpdateContext.counterNeedsUpdate ? 1 : 0
+        case .contextNeedsUpdate:
+            guard let ctx = activeContext ?? storage.defaultContextRef else { return 0 }
+            return ctx.counterNeedsUpdate ? 1 : 0
         case .mainThreadUpdates: return updateCount &+ mainHandlerPasses
         }
     }

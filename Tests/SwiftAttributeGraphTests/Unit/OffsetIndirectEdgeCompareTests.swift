@@ -376,12 +376,14 @@ struct OffsetIndirectEdgeCompareTests {
     }
 
     @Test func offsetFieldAttributeOverIndirectRuleAndInputAndRejectsWrite() async {
-        let graph = Graph()
-        let input = graph.makeInput(Pair(a: 1, b: 10))
-        let rule = graph.makeRule { Pair(a: input.value.a, b: input.value.b + 5) }
-        let ind = graph.makeIndirect(rule)
-        let field = graph.makeOffsetFieldAttribute(of: ind, keyPath: \.b)
-        #expect(graph.value(of: field) == 15)
+        do {
+            let graph = Graph()
+            let input = graph.makeInput(Pair(a: 1, b: 10))
+            let rule = graph.makeRule { Pair(a: input.value.a, b: input.value.b + 5) }
+            let ind = graph.makeIndirect(rule)
+            let field = graph.makeOffsetFieldAttribute(of: ind, keyPath: \.b)
+            #expect(graph.value(of: field) == 15)
+        }
 
         await #expect(processExitsWith: .failure) {
             let g = Graph()

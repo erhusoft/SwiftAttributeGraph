@@ -54,9 +54,9 @@ enum GraphRegistry {
     static let maxTag: UInt32 = 0xFFFF
 
     private struct Slot {
-        /// Unretained pointer cleared by `Graph.deinit` via `release(tag:)`. Using `Unmanaged` avoids creating a
-        /// Swift ARC weak side table on every `Graph`, which would otherwise slow down retain/release in hot rule loops.
-        var graph: Unmanaged<Graph>?
+        /// Unretained pointer cleared by `GraphStorage.deinit` via `release(tag:)`. Using `Unmanaged` avoids creating a
+        /// Swift ARC weak side table on every `GraphStorage`, which would otherwise slow down retain/release in hot rule loops.
+        var storage: Unmanaged<GraphStorage>?
     }
 
     private struct State {
@@ -120,25 +120,31 @@ enum GraphRegistry {
         }
     }
 
-    /// Makes `graph` the owner of `tag`. Called once the graph is fully initialized.
-    static func bind(tag: UInt32, to graph: Graph) {
+    /// Makes `storage` the owner of `tag`. Called once the storage is fully initialized.
+    static func bind(tag: UInt32, to storage: GraphStorage) {
         guard tag != 0 else { return }
-        lock.withLock { state.slots[Int(tag)].graph = .passUnretained(graph) }
+        lock.withLock { state.slots[Int(tag)].storage = .passUnretained(storage) }
     }
 
-    /// Gives the tag back when its graph is released.
+    /// Gives the tag back when its storage is released.
     static func release(tag: UInt32) {
         guard tag != 0 else { return }
         lock.withLock {
-            state.slots[Int(tag)].graph = nil
+            state.slots[Int(tag)].storage = nil
             state.released.append(tag)
         }
     }
 
-    /// The live graph that owns `tag`, if any.
-    static func graph(forTag tag: UInt32) -> Graph? {
+    /// The live storage that owns `tag`, if any.
+    static func storage(forTag tag: UInt32) -> GraphStorage? {
         guard tag != 0, tag <= maxTag else { return nil }
-        return lock.withLock { Int(tag) < state.slots.count ? state.slots[Int(tag)].graph?.takeUnretainedValue() : nil }
+        return lock.withLock { Int(tag) < state.slots.count ? state.slots[Int(tag)].storage?.takeUnretainedValue() : nil }
+    }
+
+    /// A live graph handle backed by the storage that owns `tag`, if any.
+    static func graph(forTag tag: UInt32) -> Graph? {
+        guard let storage = storage(forTag: tag) else { return nil }
+        return storage.anyLiveHandle()
     }
 }
 

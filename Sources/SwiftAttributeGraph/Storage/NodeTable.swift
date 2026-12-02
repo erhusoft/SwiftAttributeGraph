@@ -85,6 +85,7 @@ struct NodeTable {
     mutating func free(index: UInt32) {
         let i = Int(index)
         if state[i] & NodeState.indirect != 0 { liveIndirectCount -= 1 }
+        boxes[i]?.destroyBody()
         boxes[i] = nil
         state[i] = 0
         flags[i] = 0
