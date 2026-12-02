@@ -94,7 +94,7 @@ extension Rule where Self: Hashable {
             guard let graph = GraphRegistry.graph(forTag: owner.id.graphTag) else {
                 preconditionFailure("cachedValue: the graph of the owner was released")
             }
-            return (graph, graph.subgraph(of: owner))
+            return (graph, owner.subgraph)
         }
         if let graph = ThreadLocalGraph.current(), graph.evaluatingNode != Graph.noNode {
             return (graph, nil)

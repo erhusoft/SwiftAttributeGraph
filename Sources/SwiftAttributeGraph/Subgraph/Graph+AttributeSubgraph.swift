@@ -36,6 +36,6 @@ extension Graph {
     func subgraphOrNilImpl(of attribute: AnyAttribute) -> Subgraph? {
         assertOwnThread()
         guard table.isLive(attribute.id) else { return nil }
-        return subgraph(of: attribute)
+        return subgraphImpl(of: attribute)
     }
 }
