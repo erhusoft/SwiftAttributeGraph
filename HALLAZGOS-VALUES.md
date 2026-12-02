@@ -1,180 +1,180 @@
-# Hallazgos: diferencias de VALUES (`Double`) frente al nativo
+# Findings: `VALUES` differences (`Double`) vs. native
 
-Estado: **investigación en curso**. No hay cambio de código integrado. `gpt/continuacion` no cambió.
+Status: **investigation in progress**. No code change has been integrated. `gpt/continuacion` was unchanged at the time of these findings.
 
-## 1. Clasificación de las 173 semillas de VALUES que difieren
+## 1. Classification of the 173 differing VALUES seeds
 
-Método: un proceso por semilla, 40 operaciones, debug, rangos 0–4999 y 200000–204999 (`results-valall`).
+Method: one process per seed, 40 operations, Debug, ranges 0–4999 and 200000–204999 (`results-valall`).
 
-- **75 con escritura de cero previa** (`val_wr` de `0.0` o `-0.0` antes de la primera diferencia); 72 de ellas con `-0.0`.
-- **98 sin escritura de cero visible**. Todas empiezan en un `val_rd` de un valor `Double` recién creado, con un `val_new` y un `ns` antes.
-- En las 173, la diferencia es **sólo en el contador `ec=`**: ningún valor observado cambia (script de clasificación).
+- **75 have a prior zero write** (`val_wr` of `0.0` or `-0.0` before the first difference); 72 of them use `-0.0`.
+- **98 have no visible zero write**. All start with a `val_rd` of a newly created `Double`, preceded by `val_new` and `ns`.
+- In all 173 cases, the difference is **only in the `ec=` counter**: no observed value changes (classification script).
 
-## 2. Origen del cero inicial
+## 2. Source of the initial zero
 
-En `tools/GraphContinuationProbe/Sources/Probe/GraphFuzzerExt.swift` (línea 364), todo `Double` del generador se crea con `Attribute(value: 0.0)`. Por eso el cero inicial está en las 173 semillas, aunque la traza no lo muestre como escritura.
+In `tools/GraphContinuationProbe/Sources/Probe/GraphFuzzerExt.swift` (line 364), every generated `Double` is created with `Attribute(value: 0.0)`. Therefore, the initial zero is present in all 173 seeds even when the trace does not show it as a write.
 
-## 3. Experimentos (sobre las 173 semillas, sin integrar)
+## 3. Experiments (on the 173 seeds; not integrated)
 
-| Variante | Coinciden con el nativo | Notas |
+| Variant | Match native | Notes |
 |---|---:|---|
-| Guardar `-0.0` sobre `0.0` (sólo cero de signo) | 66 | Rompe 7 pruebas: 12 incidencias, todas de política de comparación (`ComparisonPolicyTests`, etc.). |
-| Guardar toda escritura igual | 154 | Rompe la política por defecto (R8, R9). Techo de la hipótesis. |
-| Descartar `-0.0` sobre valor igual | 0 | Empeora: el nativo sí guarda el `-0.0`. |
-| Comparar `Double` por bits | 66 | Mismo resultado que sólo el signo. Las 98 sin cero no cambian. |
+| Store `-0.0` over `0.0` (sign-bit-only zero) | 66 | Breaks 7 tests: 12 issues, all related to comparison policy (`ComparisonPolicyTests`, etc.). |
+| Store every equal write | 154 | Breaks the default policy (R8, R9). Upper bound for this hypothesis. |
+| Discard `-0.0` when equal | 0 | Worse: native does store `-0.0`. |
+| Compare `Double` bitwise | 66 | Same result as changing only the sign bit. The 98 without zero are unchanged. |
 
-Las 98 sin cero no se resuelven con ninguna variante de escritura.
+None of the write variants resolves the 98 cases without zero.
 
-## 4. Lectura del C decompilado (macOS 15.8.3)
+## 4. Decompiled C analysis (macOS 15.8.3)
 
-- `AG::Graph::value_set` → `value_set_internal`: si el tipo coincide y el layout está, llama a `LayoutDescriptor::compare`; si `LayoutDescriptor::fetch` devuelve `1` (sin layout), compara con puntero nulo.
-- `LayoutDescriptor::compare` (`misc/18a8794bc_compare.c`): sin layout compara **bytes** en bloques de 8; con layout, llama a `Compare::operator()`.
-- `LayoutDescriptor::Builder::should_visit_fields` (`misc/18a87cf84_should_visit_fields.c`, línea ~18): si `TypeDescriptorCache::fetch` devuelve `1` para el tipo, añade un `add_field` (un `DataItem`, bloque de **bytes**) y no visita campos. Un `Double` cae aquí, así que se compara por bytes aun con layout listo.
+- `AG::Graph::value_set` → `value_set_internal`: when the type matches and a layout is available, it calls `LayoutDescriptor::compare`; if `LayoutDescriptor::fetch` returns `1` (no layout), it compares with a null layout pointer.
+- `LayoutDescriptor::compare` (`misc/18a8794bc_compare.c`): without a layout it compares **bytes** in 8-byte chunks; with a layout it calls `Compare::operator()`.
+- `LayoutDescriptor::Builder::should_visit_fields` (`misc/18a87cf84_should_visit_fields.c`, around line 18): if `TypeDescriptorCache::fetch` returns `1` for the type, it adds an `add_field` (`DataItem`, a **byte** block) and does not visit fields. `Double` takes this path, so it is compared bytewise even when the layout is ready.
 
-Consecuencia: en el nativo, un input `Double` escrito con `Attribute(value:)` se compara por bytes. El motor lo compara con `==`.
+Consequence: native compares a `Double` input created with `Attribute(value:)` by bytes. The engine compares it with `==`.
 
-## 5. Escenarios mínimos (nativo y motor, 3 repeticiones donde aplica)
+## 5. Minimal scenarios (native and engine, three repetitions where applicable)
 
-- **Regla `-x` con entrada `0.0`**: ambos `-0.0`. Escribir `0.0` de nuevo: ambos sin cambio.
-- **Escribir `-0.0` sobre `0.0` (entrada nueva)**: nativo guarda `-0.0`, motor guarda `0.0`. La regla: nativo `0.0` (se recalcula), motor `-0.0` (queda vieja).
-- **`1.0` → `0.0` → `-0.0`** (tipo ya escrito antes): nativo guarda `-0.0` y recalcula; motor no. **Diferencia también en caliente.** Contradice la conclusión previa de `DISENO-M2.md` (caliente = `==`) para inputs de `Attribute(value:)`; `@State` es otra ruta y no está comprobada aquí.
-- **Regla que lee una entrada `0.0` y se escribe `1.0`**: ambos evalúan igual (contador 1 → 2).
-- **Regla que lee una entrada `0.0`, dos lecturas**: ambos evalúan 1 vez.
+- **`-x` rule with a `0.0` input:** both produce `-0.0`. Writing `0.0` again: neither changes.
+- **Write `-0.0` over `0.0` (new input):** native stores `-0.0`; the engine stores `0.0`. The rule returns `0.0` natively (it reevaluates) and `-0.0` in the engine (stale result).
+- **`1.0` → `0.0` → `-0.0`** (type has already been written): native stores `-0.0` and reevaluates; the engine does not. **The difference also occurs when warm.** This contradicts the earlier `DISENO-M2.md` conclusion (warm = `==`) for `Attribute(value:)` inputs; `@State` is a separate path and was not tested here.
+- **Rule reads a `0.0` input, then it is written to `1.0`:** both evaluate equally (counter 1 → 2).
+- **Rule reads a `0.0` input twice:** both evaluate once.
 
-## 6. Qué falta
+## 6. Open questions
 
-- **Las 98 semillas sin cero**: el mínimo de la regla con contador no las reproduce. Su patrón es un `ns` (cambio de namespace o subgrafo) antes del `val_rd` que difiere. Siguiente prueba: crear la regla en un subgrafo y leerla desde otro contexto.
-- **Las 9 semillas con cero** que siguen distintas con la comparación por bits.
-- **Decisión del dueño**: si la comparación de inputs `Double` cambia a bits (la ruta del nativo), y qué pasa con `@State` (`DISENO-M2.md`, opción A).
+- **The 98 seeds without zero:** the minimal counter-rule scenario does not reproduce them. Their pattern includes an `ns` (namespace or subgraph change) before the differing `val_rd`. Next test: create the rule in one subgraph and read it from another context.
+- **The 9 seeds with zero** that still differ under bitwise comparison.
+- **Owner decision:** whether `Double` input comparison should switch to bits (the native path), and what happens for `@State` (`DISENO-M2.md`, option A).
 
-## 7. Herramientas (temporales, ya eliminadas)
+## 7. Tools (temporary, now deleted)
 
-- Worktrees temporales de `gpt/continuacion` para cada experimento; todos eliminados. Repo principal sin cambios salvo `COVERAGE.md` (de otra sesión).
-- Escenarios mínimos en el escratchpad (`zero-scn`, `rule-scn`, `count-scn`): sondas nativas compiladas con el mismo comando de `build.py`, y motor con un paquete que apunta a `AttributeGraph`.
+- Temporary `gpt/continuacion` worktrees for each experiment; all were deleted. The main repository was unchanged except for `COVERAGE.md` (from another session).
+- Minimal scratchpad scenarios (`zero-scn`, `rule-scn`, `count-scn`): native probes built with the same `build.py` command, and the engine probe built from a package pointing at `AttributeGraph`.
 
-## 8. Prueba: entrada y regla en subgrafos distintos
+## 8. Test: input and rule in different subgraphs
 
-Escenario: entrada `Double` en un subgrafo, regla `x*2` en otro, lectura, escritura `1.0`, lectura, segunda lectura.
-Nativo y motor coinciden exactamente: `0.0` (1 evaluación); `2.0` (2 evaluaciones tras escribir); segunda lectura igual.
-Conclusión: el cambio de subgrafo **no** reproduce la diferencia de contador de las 98 semillas.
+Scenario: a `Double` input in one subgraph, an `x*2` rule in another, read, write `1.0`, read, then read again.
+Native and engine match exactly: `0.0` (1 evaluation); `2.0` (2 evaluations after the write); the second read is unchanged.
+Conclusion: changing subgraphs does **not** reproduce the counter difference in the 98 seeds.
 
-## 9. Prueba: actualización de subgrafo entre lecturas
+## 9. Test: subgraph update between reads
 
-Escenario: entrada y regla en el mismo subgrafo; lectura; `update(flags: .all)` del subgrafo; escritura `1.0`; lectura; segunda lectura.
-Nativo y motor coinciden exactamente (`0.0`/1; `2.0`/2; segunda lectura igual).
-Conclusión: la actualización de subgrafo **no** reproduce la diferencia de contador. La operación `up` aparece en 91 de las 98 semillas, pero por sí sola no basta.
+Scenario: input and rule in the same subgraph; read; call the subgraph's `update(flags: .all)`; write `1.0`; read; read again.
+Native and engine match exactly (`0.0`/1; `2.0`/2; second read unchanged).
+Conclusion: subgraph update **does not** reproduce the counter difference. The `up` operation appears in 91 of the 98 seeds, but is not sufficient by itself.
 
-## 10. Correccion: las 98 semillas sin cero no son de Double
+## 10. Correction: the 98 seeds without zero are not all Doubles
 
-Revisión de las trazas (`results-valall`): las 98 semillas sin escritura de cero **no son sólo de `Double`**. Sus valores creados son sobre todo de tipo `arr`, que en el generador es `Attribute(value: [1, 2])` (`GraphFuzzerExt.swift`, línea 385), y aparecen también junto con `pair`, `opt`, `enm` y `str`.
+Trace review (`results-valall`): the 98 seeds without a zero write **are not all `Double`**. Most created values are `arr`, which the generator creates as `Attribute(value: [1, 2])` (`GraphFuzzerExt.swift`, line 385); `pair`, `opt`, `enm`, and `str` also occur.
 
-La clasificación anterior (98 sin cero = "lectura de Double recién creado") era incorrecta. El grupo es en realidad de arrays (y quizá otros tipos no escalares).
+The earlier classification (98 without zero = “read of a newly created Double”) was incorrect. This group is actually arrays and possibly other non-scalar types.
 
-## 11. Idea para probar
+## 11. Test idea
 
-En el nativo la comparación depende del tipo: para `Double` (escalar) es por bytes (sección 4). Para `Array`, `==` compara elementos, mientras que la comparación por bytes compara la estructura interna (referencia al buffer). Dos arrays con el mismo contenido pueden tener bytes distintos.
+In native, comparison depends on the type: `Double` (a scalar) is compared by bytes (section 4). For `Array`, `==` compares elements, while byte comparison checks the internal representation (the buffer reference). Two arrays with the same contents can have different bytes.
 
-Hipótesis: el nativo compara `Array` por bytes, y el motor por `==`, así que escribir un array igual cuenta como cambio en el nativo y no en el motor.
+Hypothesis: native compares `Array` by bytes and the engine uses `==`, so writing an equal array counts as a change natively but not in the engine.
 
-Prueba mínima propuesta: entrada `Attribute(value: [1, 2])`, escribir otro `[1, 2]`, leer un dependiente y contar evaluaciones en ambos lados.
+Proposed minimal test: create `Attribute(value: [1, 2])`, write another `[1, 2]`, read a dependent, and count evaluations on both sides.
 
-## 12. Resultado: escritura igual de un Array
+## 12. Result: writing an equal Array
 
-Escenario mínimo: entrada `Attribute(value: [1, 2])`, dependiente que cuenta evaluaciones, escritura de otro `[1, 2]`, segunda lectura.
-- **Nativo:** la escritura igual recalcula el dependiente (evaluaciones 1 → 2).
-- **Motor:** no recalcula (evaluaciones 1 → 1).
+Minimal scenario: `Attribute(value: [1, 2])`, a dependent that counts evaluations, a write of another `[1, 2]`, then a second read.
+- **Native:** the equal write reevaluates the dependent (evaluations 1 → 2).
+- **Engine:** it does not reevaluate (evaluations 1 → 1).
 
-Confirma la hipótesis de la sección 11: para `Array` el nativo compara por bytes (la estructura), y el motor por `==`. Es una diferencia de política distinta a la de `Double`, y explica el grupo de 98 semillas no escalares.
+This confirms section 11's hypothesis: native compares `Array` by bytes (its representation), while the engine uses `==`. This is a different policy difference from `Double` and explains the 98 non-scalar seeds.
 
-## 13. Cómo el nativo elige el modo de comparación
+## 13. How native selects the comparison mode
 
-- `AG::LayoutDescriptor::_AGOverrideComparisonForTypeDescriptor` (`tools/parity-AttributeGraph/AttributeGraph-decompiled/core_api/18a897ed8__AGOverrideComparisonForTypeDescriptor.c`): tabla de **sobrescritura** por descriptor de tipo. Es la vía explícita de la API, no el modo por defecto.
-- Modo por defecto: los dos bits bajos de los indicadores de tipo (`AGAttributeTypeFlags`). `0` = bitwise (bytes). Documentado en `AttributeGraph/Sources/SwiftAttributeGraph/Rule/AttributeTypeFlags.swift`.
-- Inferencia: un `Array` sin sobrescritura usa el modo por defecto, bitwise, lo que encaja con la sección 12. **No verificado**: el valor exacto de los bits para `Array` lo fija el constructor de metadatos del tipo; no lo he leído.
+- `AG::LayoutDescriptor::_AGOverrideComparisonForTypeDescriptor` (`tools/parity-AttributeGraph/AttributeGraph-decompiled/core_api/18a897ed8__AGOverrideComparisonForTypeDescriptor.c`): a per-type-descriptor **override** table. This is the explicit API path, not the default mode.
+- Default mode: the low two bits of the type flags (`AGAttributeTypeFlags`). `0` means bitwise (bytes). Documented in `AttributeGraph/Sources/SwiftAttributeGraph/Rule/AttributeTypeFlags.swift`.
+- Inference: an `Array` without an override uses the default bitwise mode, consistent with section 12. **Not verified:** the type metadata constructor sets the exact `Array` bits; that code was not inspected.
 
-## 14. Resultado: comparar por bytes todas las escrituras de inputs
+## 14. Result: compare every input write by bytes
 
-Experimento (worktree temporal, sin integrar): en `NodeBox.store`, sustituir `type.isEqual` por `bitwiseEqual` (bytes) para todos los tipos. Sobre las 173 semillas de VALUES con diferencias:
+Experiment (temporary worktree, not integrated): replace `type.isEqual` with `bitwiseEqual` (bytes) in `NodeBox.store` for all types. On the 173 differing VALUES seeds:
 
-| Grupo | Igual al nativo | Distinta |
+| Group | Matches native | Differs |
 |---|---:|---:|
 | Con escritura de cero previa | 73 | 2 |
 | Sin escritura de cero | 96 | 2 |
 
-Total: **169 de 173**. Incluye el grupo de arrays (sección 12) y el de ceros de signo (secciones 3 y 14).
+Total: **169/173**. This includes the array group (section 12) and signed-zero group (sections 3 and 14).
 
-Esto apoya que el nativo compara los inputs de `Attribute(value:)` por bytes, para cualquier tipo, y que el motor usa `==`. Son pendientes antes de aceptarlo:
-- La suite completa (esperable: fallarán pruebas que fijan la política de `==`).
-- La compuerta de rendimiento (comparar bytes en cada escritura).
-- La ruta `@State` (`DISENO-M2.md`), que no se probó aquí.
-- Las 4 semillas que siguen distintas.
+This supports the conclusion that native compares `Attribute(value:)` inputs by bytes for every type, while the engine uses `==`. Before accepting it, the following remained:
+- Full test suite (tests that assert `==` policy were expected to fail).
+- Performance gate (byte comparison on every write).
+- `@State` path (`DISENO-M2.md`), not tested here.
+- The 4 seeds that still differ.
 
-## 15. Tipos probados contra el nativo (escritura de un valor igual a través de `Attribute(value:)`)
+## 15. Types tested against native (equal-value write through `Attribute(value:)`)
 
-| Tipo | Nativo | Motor |
+| Type | Native | Engine |
 |---|---|---|
-| `String` corto | sin cambio | sin cambio |
-| `String` largo (40), otro buffer, mismo contenido | **recalcula** | sin cambio |
-| `Int` | sin cambio | sin cambio |
-| struct `Equatable` | sin cambio | sin cambio |
-| struct trivial | sin cambio | sin cambio |
-| clase, instancia nueva con mismo contenido | **recalcula** | **recalcula** |
-| struct con `==` propio (13 igual que 3) | **recalcula** | sin cambio |
-| `Array` con mismo contenido | **recalcula** | sin cambio |
-| `Double` `0.0` → `-0.0` | **recalcula** | sin cambio |
+| Short `String` | unchanged | unchanged |
+| Long `String` (40), different buffer, same contents | **reevaluates** | unchanged |
+| `Int` | unchanged | unchanged |
+| `Equatable` struct | unchanged | unchanged |
+| Trivial struct | unchanged | unchanged |
+| Class, new instance with same contents | **reevaluates** | **reevaluates** |
+| Struct with custom `==` (13 equals 3) | **reevaluates** | unchanged |
+| `Array` with same contents | **reevaluates** | unchanged |
+| `Double` `0.0` → `-0.0` | **reevaluates** | unchanged |
 
-Conclusión: el nativo compara los inputs por bytes en todos los tipos probados, y el motor por `==`. Donde coinciden (tipos sin buffer ni `==` propio) no se ve la diferencia.
+Conclusion: native compares inputs by bytes for every tested type, while the engine uses `==`. No difference is visible for types without a buffer or custom `==` when both policies produce the same result.
 
-Pendiente: la vía `@State` (`DISENO-M2.md`) no se probó aquí.
+Open: the `@State` path (`DISENO-M2.md`) was not tested here.
 
-## 16. Pendiente para cuando haya margen
+## 16. Follow-up work
 
-Lo que falta probar, en orden:
+Remaining tests, in order:
 
-1. **Vía `@State`** (`DISENO-M2.md`): escribir un valor igual a un `@State` dentro de una vista real, con el arnés de `SwiftUIPairTests` contra el nativo. Hay que comprobar si se compara por `==` (como se midió) o por bytes (como en `Attribute(value:)`). Es la pieza que decide si la regla por bytes puede ser global o sólo para `Attribute(value:)`.
-2. **Vía environment** (`ValuePolicy.environment`): misma comprobación.
-3. **Las 4 semillas de VALUES** que siguen distintas con comparación por bytes (2 con cero, 2 sin cero): identificar su causa.
-4. **La suite**: las 103 incidencias de la comparación por bytes son pruebas que fijan `==`. Hay que decidir, con la medición nativa de cada vía, cuáles se reescriben y cuáles se mantienen.
-5. **Rendimiento**: medir el coste de comparar bytes en cada escritura con la compuerta de 152 ms.
-6. **Decisión del dueño**: la política final por vía de escritura.
+1. **`@State` path** (`DISENO-M2.md`): write an equal value to `@State` inside a real view, using the `SwiftUIPairTests` harness against native. Determine whether it uses `==` (as measured) or bytes (as `Attribute(value:)` does). This determines whether byte comparison can be global or limited to `Attribute(value:)`.
+2. **Environment path** (`ValuePolicy.environment`): perform the same check.
+3. **The 4 VALUES seeds** that still differ under byte comparison (2 with zero, 2 without): identify the cause.
+4. **The test suite:** 103 byte-comparison issues are tests that assert `==`. Use native measurements for each path to decide which expectations should change and which should remain.
+5. **Performance:** measure the cost of byte comparison on every write against the 152 ms gate.
+6. **Owner decision:** final policy for each write path.
 
-## 17. Lo que probablemente malinterpretamos (condiciones del motor)
+## 17. What we likely misinterpreted (engine conditions)
 
-- `Attribute(value:)` crea el input con `.comparison(.equatableAlways)` (`AttributeGraph/Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`, línea 26). Esa política se midió en **macOS 15.7.9** con `compareValues` (la función), **no** con la escritura de un input.
-- Nuestra medición (15.8.3, escritura de input con `Attribute(value:)`) da **bytes** para todos los tipos probados. La política del input se tomó de otra función y otra versión.
-- Otras condiciones que cambian la comparación:
-  - `makeInput` por defecto: `.viewValue` (por campos; `==` en `Equatable`, bytes en trivial). Distinto de `Attribute(value:)`.
-  - Atributos de offset: `isEqual: ==` (`Attribute/Graph+OffsetAttribute.swift`).
-  - Aristas parciales: `edgeComparators` (`Update/Graph+EdgePartialCompare.swift`).
-- Por confirmar: el modo exacto que fija el nativo al crear un input con `Attribute(value:)` en 15.8.3 (opciones del input), en vez de asumir el de `compareValues`.
+- `Attribute(value:)` creates an input with `.comparison(.equatableAlways)` (`AttributeGraph/Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`, line 26). That policy was measured on **macOS 15.7.9** using the `compareValues` function, **not** by writing to an input.
+- Our measurement (15.8.3, write to an input created with `Attribute(value:)`) showed **byte comparison** for all tested types. The input policy had been inferred from another function and another OS version.
+- Other conditions that affect comparison:
+  - Default `makeInput`: `.viewValue` (field-based; `==` for `Equatable`, bytes for trivial types). Different from `Attribute(value:)`.
+  - Offset attributes: `isEqual: ==` (`Attribute/Graph+OffsetAttribute.swift`).
+  - Partial edges: `edgeComparators` (`Update/Graph+EdgePartialCompare.swift`).
+- Still to confirm: the exact mode/options native assigns when creating an input with `Attribute(value:)` on 15.8.3, instead of inferring it from `compareValues`.
 
-## 18. Confirmación por comportamiento (sin depender del C)
+## 18. Behavioral confirmation (independent of the C analysis)
 
-Casos medidos contra el nativo (15.8.3), escritura de input con `Attribute(value:)`:
-- Struct con `==` propio (`13` igual que `3`): recalcula. Descarta `equatableAlways` (usaría ese `==`).
-- `Double` `0.0` → `-0.0`: recalcula. Descarta `equatableAlways` (usaría `==`).
-- `Array` y `String` largo con mismo contenido: recalculan. Descarta `equatableUnlessPOD` (usaría `==` para tipos no triviales).
+Cases measured against native (15.8.3), writing to an input created with `Attribute(value:)`:
+- Struct with custom `==` (`13` equals `3`): reevaluates. Rules out `equatableAlways` (which would use that `==`).
+- `Double` `0.0` → `-0.0`: reevaluates. Rules out `equatableAlways` (which would use `==`).
+- `Array` and long `String` with the same contents: reevaluate. Rules out `equatableUnlessPOD` (which would use `==` for non-trivial types).
 
-Solo `bitwise` coincide en todos. Conclusión: el nativo usa comparación por bytes para inputs creados con `Attribute(value:)`, y el motor usa `equatableAlways`. Confirmado por comportamiento. Pendiente: suite con ese cambio y decisión sobre las pruebas que fijan `equatableAlways`.
+Only `bitwise` matches all cases. Conclusion: native uses byte comparison for inputs created with `Attribute(value:)`, while the engine uses `equatableAlways`. Behaviorally confirmed. Still open: run the suite with this change and decide what to do with tests that assert `equatableAlways`.
 
-## 19. Corrección candidata: `Attribute(value:)` con comparación bitwise
+## 19. Candidate fix: bitwise comparison for `Attribute(value:)`
 
-Cambio (una línea, `AttributeGraph/Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`): `graph.makeInput(value, comparison: .comparison(.bitwise))` en lugar de `.equatableAlways`.
+One-line change in `AttributeGraph/Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`: use `graph.makeInput(value, comparison: .comparison(.bitwise))` instead of `.equatableAlways`.
 
-Resultados (worktrees temporales, sin integrar):
-- **Suite completa (debug)**: 895 de 895, sin incidencias.
-- **VALUES (173 semillas con diferencias)**: 169 iguales al nativo, 4 distintas.
-- **Experimento de bytes en todas las escrituras** (sección 14): 169 de 173, pero con 103 incidencias en la suite. La corrección acotada logra lo mismo sin romper pruebas.
+Results (temporary worktrees, not integrated):
+- **Full suite (Debug):** 895/895, no issues.
+- **VALUES (173 differing seeds):** 169 match native; 4 differ.
+- **Byte comparison for all writes** (section 14): 169/173, but caused 103 suite issues. The scoped fix achieves the same result without breaking tests.
 
-Pendiente antes de integrar:
-- Compuerta de rendimiento (152 ms) con el cambio.
-- Vías `@State` y environment: no cambian con esta corrección.
-- Las 4 semillas que siguen distintas.
-- Decisión del dueño.
+Open before integration:
+- Performance gate (152 ms) with this change.
+- `@State` and environment paths are unchanged by this fix.
+- The 4 seeds that still differ.
+- Owner decision.
 
-## 20. Semillas de VALUES que siguen distintas con la corrección de Attribute(value:)
+## 20. VALUES seeds still differing with the `Attribute(value:)` fix
 
-Con la corrección (`bitwise` en `Attribute(value:)`), 4 de las 173 siguen distintas. En todas el valor observado coincide; sólo cambia el contador `ec=`:
+With the fix (`bitwise` in `Attribute(value:)`), 4 of the 173 still differ. The observed value matches in every case; only the `ec=` counter changes:
 
 | Semilla | Divergencia | Nativo | Motor corregido | Operación previa |
 |---|---|---:|---:|---|
@@ -183,20 +183,20 @@ Con la corrección (`bitwise` en `Attribute(value:)`), 4 de las 173 siguen disti
 | 203700 | `val_rd:v1` (paso 26) | ec=1 | ec=2 | `ni:a1=15` (paso 25) |
 | 204757 | `val_rd:v0` (paso 25) | ec=2 | ec=3 | `val_new:v3(enm)` (paso 24) |
 
-En dos el motor evalúa más veces, y en otras dos también, con operaciones previas distintas: no parece una sola causa. Pendiente revisar cada una (traza completa y contexto de la regla).
+In all four cases the engine evaluates one extra time, following different preceding operations; this does not appear to have a single cause. Each case still needs review using the full trace and rule context.
 
-## 21. Compuerta de rendimiento con la corrección de Attribute(value:)
+## 21. Performance gate with the `Attribute(value:)` fix
 
-Release, `HotReadPerformanceTests`, worktree temporal con `Attribute(value:)` en `bitwise`:
+Release, `HotReadPerformanceTests`, temporary worktree with `Attribute(value:)` using `bitwise`:
 - Lectura de input: 141,0 ms (10 M lecturas).
 - Lectura de regla: 143,6 ms (10 M lecturas).
 - Límite de la compuerta: 152,25 ms (145 + 5 %). **Pasa.**
 
-El cambio sólo afecta a la creación del input, no a la lectura caliente. Pendiente: integrarlo y corregir los comentarios de `Attribute+AppleCreation.swift` y `External.swift` (ver `PENDIENTE-COVERAGE-GPT.md`).
+The change affects input creation only, not hot reads. Still pending at that time: integrate it and update the comments in `Attribute+AppleCreation.swift` and `External.swift` (see `PENDIENTE-COVERAGE-GPT.md`).
 
-## 22. Campaña completa con el commit 4d4a7e8 (bitwise en Attribute(value:))
+## 22. Full campaign at commit 4d4a7e8 (`bitwise` in `Attribute(value:)`)
 
-Un proceso por semilla, 40 operaciones, 5.000 semillas por rango, contra el nativo 15.8.3.
+One process per seed, 40 operations, 5,000 seeds per range, compared with native 15.8.3.
 
 | Fase | Rango 0–4999 | Rango 200000–204999 |
 |---|---|---|
@@ -204,25 +204,25 @@ Un proceso por semilla, 40 operaciones, 5.000 semillas por rango, contra el nati
 | CACHED | `1164` | `203605`, `203892` (autorizadas) |
 | VALUES | 28 | 17 |
 
-En VALUES, de las 173 semillas que difería el motor original, **161 ya coinciden**. Pero **33 semillas nuevas** difieren ahora y antes coincidían: `53, 136, 237, 264, 1306, 1390, 1548, 2062, 2231, 2359, 2846, 3016, 3454, 3619, 3866, 4070, 4447, 4469, 4824, 4840, 200168, 200761, 201840, 202368, 202386, 203037, 203189, 203323, 203561, 203739, 203796, 203965` (además de `1164`, que es de CACHED).
+In VALUES, **161** of the 173 seeds that differed in the original engine now match. However, **33 new seeds** now differ despite matching before: `53, 136, 237, 264, 1306, 1390, 1548, 2062, 2231, 2359, 2846, 3016, 3454, 3619, 3866, 4070, 4447, 4469, 4824, 4840, 200168, 200761, 201840, 202368, 202386, 203037, 203189, 203323, 203561, 203739, 203796, 203965` (plus `1164`, which belongs to CACHED).
 
-Esas 33 son **regresiones** frente al motor anterior. La causa más probable es el cambio a bitwise en `Attribute(value:)`, porque la prueba anterior sólo comprobó las 173 semillas con diferencias y no las demás. Pendiente: analizar la primera divergencia de una o dos de las nuevas y decidir si el cambio se acota más (por ejemplo, sólo a los casos medidos) antes de subir nada.
+These 33 are **regressions** compared with the previous engine. The most likely cause is the switch to bitwise comparison in `Attribute(value:)`, because the earlier test covered only the 173 seeds that differed, not the others. Still pending: inspect the first divergence in one or two new seeds and decide whether to narrow the change (for example, to measured cases only) before publishing anything.
 
-## 23. Primeras divergencias de semillas nuevas tras 4d4a7e8
+## 23. First divergences in new seeds after 4d4a7e8
 
-Se reconstruyeron los fixtures nativo y motor desde el commit `4d4a7e8`, en macOS 15.8.3 (24H241), arm64, y se compararon semillas aisladas con `compare.py` (40 operaciones, proceso por lado). Los logs quedan en `/private/tmp/ag-values-investigation-{debug,release}/results/`.
+The native and engine fixtures were rebuilt from commit `4d4a7e8` on macOS 15.8.3 (24H241), arm64, and isolated seeds were compared with `compare.py` (40 operations, one process per side). Logs are under `/private/tmp/ag-values-investigation-{debug,release}/results/`.
 
 | Semilla | Configuración | Primera línea distinta | Clasificación |
 |---|---|---|---|
-| 53 | Debug y Release | Operación 21, `val_rd:v1(out=0,ec=1)` nativo vs `ec=2` motor; valor igual. La entrada `v1` es `Double`; operaciones 12 y 20 escriben `-0.0` y `0.0`. | Solo contador: el motor vuelve a evaluar la regla en la lectura de la operación 21. |
-| 136 | Debug | Operación 22, `val_rd:v0(out=3,ec=1)` nativo vs `ec=2` motor; valor igual. `v0` es `Array`; se escribió `n0`, luego `n2`, y la operación 15 vuelve a escribir `n2`. | Solo contador: evaluación adicional en la lectura de la operación 22. En Release no se reprodujo diferencia. |
-| 237 | Debug y Release | Operación 29, `val_rd:v0(out=0,ec=1)` nativo vs `ec=2` motor; valor igual. `v0` es `Double`; se escribió `0.0`, `-0.0` en la operación 23 y `0.0` en la operación 30. | Solo contador: evaluación adicional observada en la lectura 29, antes de la escritura de la operación 30. |
+| 53 | Debug and Release | Operation 21, native `val_rd:v1(out=0,ec=1)` vs engine `ec=2`; value matches. Input `v1` is `Double`; operations 12 and 20 write `-0.0` and `0.0`. | Counter only: the engine reevaluates the rule when operation 21 reads it. |
+| 136 | Debug | Operation 22, native `val_rd:v0(out=3,ec=1)` vs engine `ec=2`; value matches. `v0` is an `Array`; `n0` was written, then `n2`, and operation 15 writes `n2` again. | Counter only: extra evaluation on operation 22's read. The difference did not reproduce in Release. |
+| 237 | Debug and Release | Operation 29, native `val_rd:v0(out=0,ec=1)` vs engine `ec=2`; value matches. `v0` is `Double`; it is written as `-0.0` at op 23 and `0.0` at op 30. | Counter only: extra evaluation observed on read 29, before operation 30's write. |
 
-**Causa comprobada a nivel de cambio:** se construyó una copia temporal del padre `4d4a7e8^` y se repitieron las mismas semillas contra el mismo fixture nativo. El padre usa `equatableAlways` en `Attribute(value:)` y coincide con el nativo en 53, 136 y 237 en Debug y Release. El candidato `4d4a7e8`, que cambia esa política a `bitwise`, reproduce las diferencias de Debug en las tres; en Release reproduce 53 y 237, mientras 136 coincide. Como el commit candidato solo modifica `Attribute+AppleCreation.swift`, el cambio a `bitwise` es la causa del conjunto de regresiones en estas trazas, no una diferencia independiente de otra parte del motor.
+**Cause established at the change level:** a temporary copy of parent `4d4a7e8^` was built, and the same seeds were rerun against the same native fixture. The parent uses `equatableAlways` for `Attribute(value:)` and matches native for 53, 136, and 237 in Debug and Release. Candidate `4d4a7e8`, which changes that policy to `bitwise`, reproduces the Debug differences in all three; in Release it reproduces 53 and 237, while 136 matches. Since the candidate commit changes only `Attribute+AppleCreation.swift`, the `bitwise` change causes this set of regressions in these traces; they are not an independent difference elsewhere in the engine.
 
-Las primeras divergencias continúan siendo exclusivamente `ec=`: op 21 en 53, op 22 en 136 y op 29 en 237; los valores observados coinciden. Las escrituras previas relevantes son `v1=0.0` en op 20 para 53, `v0=n2` en op 15 para 136, y `v0=-0.0` en op 23 para 237. La evidencia no incluye un volcado byte a byte de los buffers en cada escritura, así que identifica la política causal por control de commit, pero no demuestra qué byte o decisión interna individual ocasiona cada evaluación extra. La diferencia de Debug/Release de 136 queda reproducida por el control: el padre coincide en ambas, el candidato solo difiere en Debug.
+The first divergences remain exclusively in `ec=`: operation 21 for seed 53, operation 22 for 136, and operation 29 for 237; observed values match. Relevant preceding writes are `v1=0.0` at op 20 for seed 53, `v0=n2` at op 15 for 136, and `v0=-0.0` at op 23 for 237. The evidence does not include a byte-by-byte dump of buffers at each write. The commit control therefore identifies the causal policy, but does not establish which individual byte or internal decision causes each extra evaluation. The Debug/Release difference for 136 is reproduced by the control: the parent matches in both; the candidate differs only in Debug.
 
-**Propuesta acotada, sin implementar:** no revertir globalmente a `equatableAlways`, porque eso también revierte las 161 correcciones. Mantener `bitwise` solo donde el comportamiento nativo fue medido y confirmado, y conservar la política anterior en rutas/tipos sin evidencia. Antes de elegir el despacho por tipo, clasificar los 161 aciertos y las 33 regresiones por tipo y escritura causante, y ejecutar ambas listas con cada candidato. Esta selección es una propuesta de experimento, no una garantía ya probada: dado que las regresiones incluyen `Double` (tipo cuyo comportamiento por bytes se confirmó en la sonda mínima), puede ser necesario conservar la comparación bitwise y corregir la invalidación/evaluación adicional aguas abajo en esas secuencias. No hay todavía una política selectiva que se haya demostrado que mantenga los 161 aciertos y elimine las 33 regresiones.
+**Scoped proposal, not implemented:** do not revert globally to `equatableAlways`, since that would also undo the 161 fixes. Keep `bitwise` only where native behavior was measured and confirmed, and retain the prior policy on paths/types without evidence. Before choosing type-based dispatch, classify the 161 matches and 33 regressions by type and causal write, then run both sets against each candidate. This is an experiment proposal, not a proven guarantee: because the regressions include `Double` (whose byte-based behavior was confirmed in the minimal probe), it may be necessary to keep bitwise comparison and fix downstream invalidation/extra evaluation in those sequences. No selective policy has yet been shown to preserve the 161 matches while eliminating the 33 regressions.
 
 **Comandos ejecutados:**
 - `python3 tools/GraphContinuationProbe/build.py --scratch /private/tmp/ag-values-investigation-debug --configuration debug` — compiló binarios nativo y motor; metadatos identifican engine HEAD `4d4a7e8`, macOS 15.8.3, build 24H241.
@@ -234,63 +234,63 @@ Las primeras divergencias continúan siendo exclusivamente `ec=`: op 21 en 53, o
 
 No se modificó código ni se añadió prueba; las divergencias observadas son solo de `ec=`, no de valor. El control del padre se compiló en una copia bajo `/private/tmp`; no se alteró la rama de trabajo.
 
-## 24. Medición de políticas SwiftUI en macOS 15.8.3
+## 24. Measuring SwiftUI comparison policies on macOS 15.8.3
 
-Se repitieron casos discriminantes del harness `tools/parity-AttributeGraph/Compare` usando SwiftUI real en macOS **15.8.3 (24H241), arm64**, tres ejecuciones por sitio en el mismo proceso. Se contó el `body` de una vista hija, un lector de environment y la vista que contiene `@State`. Resultados frío/caliente/caliente; `ejecuta` y `salta` describen conteos de cuerpo observados, no la política interna del binario.
+Discriminating cases from the `tools/parity-AttributeGraph/Compare` harness were rerun using real SwiftUI on macOS **15.8.3 (24H241), arm64**, with three executions per site in the same process. The `body` executions of a child view, an environment reader, and the view containing `@State` were counted. Results are cold/warm/warm; `run` and `skip` describe observed body counts, not the binary's internal policy.
 
 | Caso | `viewValue` | `environment` | `stateWrite` |
 |---|---|---|---|
-| `Double` 0.0 → -0.0 | ejecuta / ejecuta / ejecuta | ejecuta / salta / salta | salta / salta / salta |
-| `[Int]` mismo buffer | salta / salta / salta | salta / salta / salta | salta / salta / salta |
-| `[Int]` reconstruido igual | ejecuta / salta / salta | salta / salta / salta | ejecuta / salta / salta |
-| `String` largo igual en otro buffer | ejecuta / salta / salta | ejecuta / salta / salta | ejecuta / salta / salta |
-| `Equatable` trivial ignora campo cambiado | ejecuta / ejecuta / ejecuta | ejecuta / salta / salta | salta / salta / salta |
-| `Equatable` trivial siempre falso, bytes iguales | salta / salta / salta | salta / salta / salta | salta / ejecuta / ejecuta |
-| `Equatable` trivial siempre verdadero, bytes distintos | ejecuta / ejecuta / ejecuta | ejecuta / salta / salta | salta / salta / salta |
-| `Int` igual / distinto (control) | salta×3 / ejecuta×3 | salta×3 / ejecuta×3 | salta×3 / ejecuta×3 |
+| `Double` 0.0 → -0.0 | run / run / run | run / skip / skip | skip / skip / skip |
+| `[Int]` same buffer | skip / skip / skip | skip / skip / skip | skip / skip / skip |
+| `[Int]` rebuilt with same contents | run / skip / skip | skip / skip / skip | run / skip / skip |
+| Equal long `String` in another buffer | run / skip / skip | run / skip / skip | run / skip / skip |
+| Trivial `Equatable` ignores changed field | run / run / run | run / skip / skip | skip / skip / skip |
+| Trivial `Equatable` always false, bytes equal | skip / skip / skip | skip / skip / skip | skip / run / run |
+| Trivial `Equatable` always true, bytes differ | run / run / run | run / skip / skip | skip / skip / skip |
+| Equal / different `Int` (control) | skip×3 / run×3 | skip×3 / run×3 | skip×3 / run×3 |
 
-### Lo que estos datos establecen
+### What these data establish
 
-- Los sitios tienen comportamiento distinto. `Double` 0.0→-0.0 se observa como cambio de `viewValue`, y como igualdad caliente en `environment` y `@State`.
-- En los tipos triviales personalizados, el sitio de vista no sigue el `==` propio: decide según bytes. `@State` caliente sí coincide con el `==` propio en los dos controles adversarios.
-- Environment coincide con `@State` en los casos calientes observados, pero puede hacer una evaluación fría adicional para cero de signo, String largo y structs con `==` propio. No se generaliza la coincidencia a tipos no medidos.
-- Para Array reconstruido y String largo en otro buffer, hay una evaluación inicial extra en `viewValue` y `@State`; las dos posteriores saltan. Esto confirma la necesidad de separar estado frío y caliente.
-- El `==` de este harness cuenta ejecuciones de `body`; no identifica qué rutina de comparación interna de SwiftUI/AttributeGraph causó cada conteo.
+- The sites behave differently. `Double` 0.0→-0.0 is observed as a change for `viewValue`, and as equal when warm for `environment` and `@State`.
+- For custom trivial types, the view site does not follow the type's `==`; it decides based on bytes. Warm `@State` matches the custom `==` in both adversarial controls.
+- In the observed warm cases, environment matches `@State`, but it may perform one extra cold evaluation for signed zero, long strings, and structs with custom `==`. This agreement is not generalized to unmeasured types.
+- For a rebuilt Array and a long String in another buffer, `viewValue` and `@State` perform one extra initial evaluation, then skip the next two. This confirms that cold and warm states must be treated separately.
+- The harness's `==` counts `body` executions; it does not identify which internal SwiftUI/AttributeGraph comparison routine caused each count.
 
-### Entorno y comando
+### Environment and command
 
-El manifiesto guardado de `tools/parity-AttributeGraph/Compare` apuntaba a un paquete `tools` eliminado. Se copió el harness sin cambios de fuentes a `/private/tmp/ag-policy-native-probe` y se ajustó solo su manifiesto temporal para depender del paquete local `AttributeGraph`. Build Release: `xcrun swift run --disable-sandbox --scratch-path /private/tmp/ag-policy-scratch -c release --package-path /private/tmp/ag-policy-native-probe Compare 'Double 0.0 -> -0.0'`, con Xcode 26.2 / Swift 6.2.4, `SAG_REPS=3`; filtros restantes se ejecutaron sobre el binario generado con el mismo número de repeticiones. `sw_vers`: macOS 15.8.3, build 24H241; arquitectura arm64.
+The saved manifest for `tools/parity-AttributeGraph/Compare` pointed to a deleted `tools` package. The harness sources were copied unchanged to `/private/tmp/ag-policy-native-probe`; only the temporary manifest was adjusted to depend on the local `AttributeGraph` package. Release build: `xcrun swift run --disable-sandbox --scratch-path /private/tmp/ag-policy-scratch -c release --package-path /private/tmp/ag-policy-native-probe Compare 'Double 0.0 -> -0.0'`, using Xcode 26.2 / Swift 6.2.4 and `SAG_REPS=3`; the remaining filters ran against the built binary with the same repetition count. `sw_vers`: macOS 15.8.3, build 24H241; architecture arm64.
 
-**Pendiente:** medir valores compuestos representativos que contengan campos mixtos (`Double` + referencia/`String`), optionals, tuplas y enums en esta versión, y separar una aplicación de prueba interactiva de los conteos del harness. Estos datos revisan casos anteriores de 15.7.9, pero no ratifican toda H3 ni todas las conclusiones de `DISENO-M2.md`. No se cambió el motor ni se ejecutaron suites.
+**Still pending:** measure representative composite values containing mixed fields (`Double` plus a reference/`String`), optionals, tuples, and enums on this OS version, and distinguish an interactive test app from the harness counts. These data revisit cases from 15.7.9, but do not validate all of H3 or every conclusion in `DISENO-M2.md`. The engine was not changed and no suites were run.
 
-### Ampliación R5 de la matriz de políticas (macOS 15.8.3)
+### R5 expansion of the policy matrix (macOS 15.8.3)
 
-La matriz R5 amplió la medición a 17 escenarios compuestos en los tres sitios, con tres reemplazos por escenario (frío/caliente/caliente). Incluyó structs mixtos y anidados, structs triviales no `Equatable`, `Equatable Mixed`, `Double?`, enum con payload `Double`, tuplas, closures, `Any` y `any Equatable`. Resultados nativos completos: `/private/tmp/ag-policy-r5-macos-15.8.3.log`; detalle resumido en `ESCENARIO-OBSERVABLE-STATE.md`.
+The R5 matrix expanded measurements to 17 composite scenarios across the three sites, with three replacements per scenario (cold/warm/warm). It included mixed and nested structs, non-`Equatable` trivial structs, `Equatable Mixed`, `Double?`, an enum with a `Double` payload, tuples, closures, `Any`, and `any Equatable`. Full native results: `/private/tmp/ag-policy-r5-macos-15.8.3.log`; a summary is in `ESCENARIO-OBSERVABLE-STATE.md`.
 
-La matriz confirma que no se debe asignar una sola regla a los tres sitios: varios valores iguales producen una ejecución en frío y ninguna en las dos actualizaciones calientes, mientras que `@State` y `viewValue` difieren en controles con `==` adversario. `environment` mostró una ejecución fría para numerosos valores que luego suprimieron la actualización caliente. `Any` y `any Equatable` también ejecutaron una vez en frío y saltaron en caliente en los tres sitios. Estas son observaciones de `body`, no identificación de las funciones internas de comparación.
+The matrix confirms that one rule should not be assigned to all three sites: several equal values trigger one cold execution and none of the two warm updates, while `@State` and `viewValue` differ on adversarial `==` controls. `environment` showed a cold execution for many values that later suppressed warm updates. `Any` and `any Equatable` also ran once when cold and skipped when warm at all three sites. These are observations of `body`, not identifications of the internal comparison functions.
 
-**Comando:** `SAG_REPS=3 /private/tmp/ag-policy-scratch/arm64-apple-macosx/release/Compare 'R5'`; macOS 15.8.3 (24H241), arm64; tres repeticiones por escenario; salida de proceso exitosa. No hubo cambios ni pruebas del motor. Sigue pendiente ejecutar la matriz completa de `DISENO-M2.md` con controles adicionales y separar los efectos de actualización fría del mecanismo de comparación subyacente.
+**Command:** `SAG_REPS=3 /private/tmp/ag-policy-scratch/arm64-apple-macosx/release/Compare 'R5'`; macOS 15.8.3 (24H241), arm64; three repetitions per scenario; process exited successfully. No engine changes or tests were made. Running the full `DISENO-M2.md` matrix with additional controls and separating cold-update effects from the underlying comparison mechanism remain pending.
 
-## 25. Inspección del binario SwiftUI: `@State` y environment
+## 25. SwiftUI binary inspection: `@State` and environment
 
-Inspección estática del runtime **macOS 15.8.3 (24H241), arm64**. UUID consultados con `xcrun dyld_info -uuid`: SwiftUI `5C72517F-A892-3DA7-802E-A46CBD12E462`, SwiftUICore `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72` y AttributeGraph `B8871E2F-044F-31C5-944E-9655E0979E9A`.
+Static inspection of the **macOS 15.8.3 (24H241), arm64** runtime. UUIDs queried with `xcrun dyld_info -uuid`: SwiftUI `5C72517F-A892-3DA7-802E-A46CBD12E462`, SwiftUICore `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72`, and AttributeGraph `B8871E2F-044F-31C5-944E-9655E0979E9A`.
 
 ### `@State`
 
-- `xcrun dyld_info -exports /System/Library/Frameworks/SwiftUICore.framework/SwiftUICore` ubica `State._makeProperty` en el offset `0x008A6338`; su thunk desensamblado está en `0x1E78C5338` y salta a la especialización `0x1E78C5A48`.
-- En `0x1E78C5A88–0x1E78C5A90`, la especialización obtiene metadata y la witness table de `AttributeGraph.External<Void>`. En `0x1E78C5AB4` carga `w2 = 0x10`, que es el argumento `flags` del inicializador, **no** el modo de comparación. En `0x1E78C5AC4` llama a `Attribute.init(body:value:flags:update:)`, y en `0x1E78C5ACC` crea el weak attribute de señal.
-- La implementación nativa de `External.comparisonMode`, en AttributeGraph `0x1B1A7C298`, ejecuta `mov w0, #0x3; ret` (`0x1B1A7C29C`). El header consultado con `rg` en `/private/tmp/sag-native-interfaces/AttributeGraph.framework/Headers/AGComparison.h` asigna raw `3` a `AGComparisonModeEquatableAlways`. La especialización de `State` pasa la witness de `External<Void>` al inicializador de atributo; por tanto, **el atributo-señal creado por esta ruta tiene modo `EquatableAlways` (raw 3)**. El literal `0x10` del callsite no es ese modo.
-- Límite: esto identifica el modo del atributo-señal `External<Void>`. No demuestra por sí solo que el valor almacenado en `@State` use ese mismo modo; el cuerpo observable y su actualización pueden tener otra ruta.
+- `xcrun dyld_info -exports /System/Library/Frameworks/SwiftUICore.framework/SwiftUICore` locates `State._makeProperty` at offset `0x008A6338`; its disassembled thunk is at `0x1E78C5338` and branches to specialization `0x1E78C5A48`.
+- At `0x1E78C5A88–0x1E78C5A90`, the specialization obtains metadata and the witness table for `AttributeGraph.External<Void>`. At `0x1E78C5AB4` it loads `w2 = 0x10`, which is the initializer's `flags` argument, **not** the comparison mode. At `0x1E78C5AC4` it calls `Attribute.init(body:value:flags:update:)`, and at `0x1E78C5ACC` it creates the weak signal attribute.
+- The native implementation of `External.comparisonMode`, in AttributeGraph at `0x1B1A7C298`, executes `mov w0, #0x3; ret` (`0x1B1A7C29C`). The header queried with `rg` at `/private/tmp/sag-native-interfaces/AttributeGraph.framework/Headers/AGComparison.h` maps raw `3` to `AGComparisonModeEquatableAlways`. The `State` specialization passes the `External<Void>` witness to the attribute initializer; therefore, **the signal attribute created on this path uses `EquatableAlways` (raw 3)**. The `0x10` literal at the call site is not that mode.
+- Limit: this identifies the mode of the `External<Void>` signal attribute. It does not by itself prove that the value stored in `@State` uses the same mode; the observed body and its update may follow another path.
 
 ### Environment
 
-- `dyld_info -exports` ubica `Environment._makeProperty` en el offset `0x00675E58` (thunk `0x1E7694E58`, especialización `0x1E76961B0`) y `EnvironmentValues.setValue` en `0x00688928` (thunk `0x1E76A7928`, implementación `_set` en `0x1E76A792C`).
-- La especialización de `_makeProperty` construye `EnvironmentBox` y lo añade al `DynamicPropertyBuffer`; `_set` opera sobre `PropertyList` y el tracker de environment. En los tramos desensamblados no aparece un callsite que cree el atributo-valor con un `AGComparisonMode` constante ni una consulta explícita a `comparisonMode` que permita identificar el modo de comparación del valor de environment.
-- **Resultado: política interna de comparación de environment no confirmada por este binario.** La matriz observable de §24 no basta para inferirla.
+- `dyld_info -exports` locates `Environment._makeProperty` at offset `0x00675E58` (thunk `0x1E7694E58`, specialization `0x1E76961B0`) and `EnvironmentValues.setValue` at `0x00688928` (thunk `0x1E76A7928`, `_set` implementation at `0x1E76A792C`).
+- The `_makeProperty` specialization constructs `EnvironmentBox` and adds it to the `DynamicPropertyBuffer`; `_set` operates on `PropertyList` and the environment tracker. The disassembled ranges contain no call site creating the value attribute with a constant `AGComparisonMode`, nor an explicit `comparisonMode` query that would identify the comparison mode for environment values.
+- **Result: this binary does not confirm environment's internal comparison policy.** The observable matrix in §24 is insufficient to infer it.
 
-### Contraste con `SwiftUICore` y comandos
+### Comparison with `SwiftUICore` and commands
 
-En `SwiftUICore/Sources/SAGCore/Views/State.swift:39–46`, el motor local crea la señal mediante `makeRule({ () }, comparison: .stateWrite)` y un atributo de versión `UInt64` mediante `.equatableAlways`. Esas son las políticas declaradas por el motor local; no son el mismo dato que la señal nativa `External<Void>` de arriba. El comportamiento medido de `@State` en §24 tampoco identifica directamente la política de su señal interna.
+In `SwiftUICore/Sources/SAGCore/Views/State.swift:39–46`, the local engine creates the signal with `makeRule({ () }, comparison: .stateWrite)` and a `UInt64` version attribute using `.equatableAlways`. These are the policies declared by the local engine; they are not the same evidence as the native `External<Void>` signal above. The measured `@State` behavior in §24 also does not directly identify the policy of its internal signal.
 
 Comandos usados para obtener los símbolos y desensamblar desde el dyld shared cache:
 
@@ -304,27 +304,27 @@ xcrun dyld_info -disassemble /System/Library/Frameworks/SwiftUICore.framework/Sw
 xcrun dyld_info -disassemble /System/Library/PrivateFrameworks/AttributeGraph.framework/Versions/A/AttributeGraph > /private/tmp/ag-attrgraph-disassembly.txt
 ```
 
-No se pudo extraer una copia física de SwiftUI: `dyld_shared_cache_util` no está disponible en el entorno y `SwiftUI.framework/Versions/A/SwiftUI` no existe como archivo local. `dyld_info` sí resolvió exports, UUID y desensamblado del contenido del cache a través del enlace `/System/Library/Frameworks/SwiftUI.framework/SwiftUI`; por ello el informe cita las direcciones decodificadas, pero no afirma haber extraído el Mach-O. No se cambió el motor ni SwiftUICore y no se ejecutaron pruebas.
+An on-disk copy of SwiftUI could not be extracted: `dyld_shared_cache_util` is unavailable in this environment, and `SwiftUI.framework/Versions/A/SwiftUI` does not exist as a local file. `dyld_info` did resolve exports, UUIDs, and disassembly from the cache through the `/System/Library/Frameworks/SwiftUI.framework/SwiftUI` link; therefore this report cites decoded addresses but does not claim to have extracted the Mach-O. Neither the engine nor SwiftUICore was changed, and no tests were run.
 
-## 26. Comparación del valor escrito por `@State`
+## 26. Comparing the value written by `@State`
 
-Inspección estática del runtime **macOS 15.8.3 (24H241), arm64e**. UUID: SwiftUI `5C72517F-A892-3DA7-802E-A46CBD12E462`, SwiftUICore `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72` y AttributeGraph `B8871E2F-044F-31C5-944E-9655E0979E9A` (`xcrun dyld_info -uuid <framework>`).
+Static inspection of the **macOS 15.8.3 (24H241), arm64e** runtime. UUIDs: SwiftUI `5C72517F-A892-3DA7-802E-A46CBD12E462`, SwiftUICore `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72`, and AttributeGraph `B8871E2F-044F-31C5-944E-9655E0979E9A` (`xcrun dyld_info -uuid <framework>`).
 
-### Ruta de escritura y comparación nativa
+### Native write and comparison path
 
-- `xcrun dyld_info -exports /System/Library/Frameworks/SwiftUICore.framework/Versions/A/SwiftUICore | rg 'StateV12wrappedValuexvs'` ubica el setter exportado de `State.wrappedValue` en offset `0x008A5BF8`. El desensamblado del shared cache, `xcrun dyld_info -disassemble /System/Library/Frameworks/SwiftUICore.framework/Versions/A/SwiftUICore`, muestra su implementación en `0x1E78C4BF8`, que llama a la especialización `0x1E78C5B98`.
-- En `0x1E78C5B98–0x1E78C5BD8`, la especialización obtiene `storage.location`; si existe, despacha el método `set` mediante su witness table (`ldr [..,#0x80]` en `0x1E78C5BC4`, llamada indirecta en `0x1E78C5BD8`). Esto concuerda con `State.wrappedValue` de `SwiftUICore/Sources/SAGCore/Views/State.swift:20–26`, que delega la escritura a `storage.location?.set(newValue)`.
-- La implementación concreta `StoredLocationBase.set(_:transaction:)` está en `0x1E778C120`. La exportación de SwiftUI da offset `0x0076D120` (`xcrun dyld_info -exports ... | rg 'StoredLocationBaseC3set_11transaction'`). Durante la escritura, la ruta pasa por el closure de comparación `0x1E778C7BC`, llamado desde `0x1E778C2CC` en `StoredLocationBase.set`.
-- En ese closure, `0x1E778C85C` carga `w8 = 3` y `0x1E778C860` guarda ese valor como opciones. Luego, `0x1E778C87C–0x1E778C89C` prepara y ejecuta el adapter Swift `AttributeGraph.compareValues(_:_:options:)`. Por tanto, **la comparación del valor anterior y el nuevo sí queda confirmada**: el modo solicitado es raw `3`, `EquatableAlways`, no comparación bitwise. La identificación del modo usa el enum de `AGComparison.h`, consultado con `cat /private/tmp/sag-native-interfaces/AttributeGraph.framework/Headers/AGComparison.h`.
-- En el adapter de AttributeGraph, `0x1B1A79230` combina las opciones recibidas con `0x100` (`CopyOnWrite`) y `0x1B1A79234` llama a `_AGCompareValues`. El header define los bits bajos `3` como `EquatableAlways` y `1 << 8` como `CopyOnWrite`; así, las opciones efectivas son `0x103`. El `0x100` adicional no cambia el modo de comparación.
+- `xcrun dyld_info -exports /System/Library/Frameworks/SwiftUICore.framework/Versions/A/SwiftUICore | rg 'StateV12wrappedValuexvs'` locates the exported `State.wrappedValue` setter at offset `0x008A5BF8`. Shared-cache disassembly from `xcrun dyld_info -disassemble /System/Library/Frameworks/SwiftUICore.framework/Versions/A/SwiftUICore` shows its implementation at `0x1E78C4BF8`, which calls specialization `0x1E78C5B98`.
+- At `0x1E78C5B98–0x1E78C5BD8`, the specialization obtains `storage.location`; if present, it dispatches `set` through its witness table (`ldr [..,#0x80]` at `0x1E78C5BC4`, indirect call at `0x1E78C5BD8`). This matches `State.wrappedValue` in `SwiftUICore/Sources/SAGCore/Views/State.swift:20–26`, which delegates the write to `storage.location?.set(newValue)`.
+- The concrete implementation `StoredLocationBase.set(_:transaction:)` is at `0x1E778C120`. The SwiftUI export gives offset `0x0076D120` (`xcrun dyld_info -exports ... | rg 'StoredLocationBaseC3set_11transaction'`). During the write, the path goes through comparison closure `0x1E778C7BC`, called from `0x1E778C2CC` in `StoredLocationBase.set`.
+- In that closure, `0x1E778C85C` loads `w8 = 3` and `0x1E778C860` stores it as options. Then `0x1E778C87C–0x1E778C89C` prepares and invokes the Swift adapter `AttributeGraph.compareValues(_:_:options:)`. Thus **comparison of the old and new values is confirmed**: the requested mode is raw `3`, `EquatableAlways`, not bitwise comparison. The mode is identified using the enum in `AGComparison.h`, inspected with `cat /private/tmp/sag-native-interfaces/AttributeGraph.framework/Headers/AGComparison.h`.
+- In the AttributeGraph adapter, `0x1B1A79230` combines the received options with `0x100` (`CopyOnWrite`), and `0x1B1A79234` calls `_AGCompareValues`. The header defines low bits `3` as `EquatableAlways` and `1 << 8` as `CopyOnWrite`; therefore, the effective options are `0x103`. The additional `0x100` does not change the comparison mode.
 
-### Contraste con el motor y las mediciones observables
+### Comparison with the engine and observable measurements
 
-- El motor local declara `ValuePolicy.stateWrite` en `AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValuePolicy.swift`; `ValueComparator` lo implementa como `ComparisonPlan.Mode.state`. Esa política aplica `==` a los valores/hojas `Equatable` (también triviales), y usa comparación por bytes para hojas sin comparación `Equatable` aplicable. No es una llamada directa al modo nativo `EquatableAlways`, aunque ambas rutas usan igualdad `Equatable` en los casos medidos.
-- `docs/AttributeGraph/ESCENARIO-OBSERVABLE-STATE.md` reporta que, en los controles calientes probados, `@State` sigue el `==` del tipo: el cero con signo se considera igual; un `Equatable` cuyo `==` siempre devuelve `false` produce actualización; uno que ignora un campo puede suprimirla. Eso concuerda con la ruta nativa confirmada, pero **no demuestra equivalencia universal** para todos los tipos compuestos, campos sin `Equatable`, padding o representaciones especiales.
-- Esto analiza la comparación del valor almacenado por `@State`, no la señal `External<Void>` de §25. La señal tenía su propio `comparisonMode` raw `3`; esta sección confirma por separado que el setter del valor también usa `compareValues` con opciones cuyo modo es raw `3`.
+- The local engine declares `ValuePolicy.stateWrite` in `AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValuePolicy.swift`; `ValueComparator` implements it as `ComparisonPlan.Mode.state`. That policy applies `==` to `Equatable` values/leaves (including trivial types), and uses byte comparison for leaves without an applicable `Equatable` comparison. It is not a direct call to native `EquatableAlways`, although both paths use `Equatable` equality in the measured cases.
+- `docs/AttributeGraph/ESCENARIO-OBSERVABLE-STATE.md` reports that, in the tested warm controls, `@State` follows the type's `==`: signed zero is equal; an `Equatable` whose `==` always returns `false` triggers an update; and one that ignores a field can suppress it. This agrees with the confirmed native path, but **does not prove universal equivalence** for all composite types, non-`Equatable` fields, padding, or special representations.
+- This analyzes comparison of the value stored by `@State`, not the `External<Void>` signal in §25. That signal had its own raw `3` `comparisonMode`; this section separately confirms that the value setter also calls `compareValues` with mode raw `3`.
 
-### Comandos y límites
+### Commands and limitations
 
 Comandos usados (todos de lectura/desensamblado; no se ejecutaron pruebas):
 
@@ -337,27 +337,27 @@ xcrun dyld_info -disassemble /System/Library/Frameworks/SwiftUICore.framework/Ve
 xcrun dyld_info -disassemble /System/Library/PrivateFrameworks/AttributeGraph.framework/Versions/A/AttributeGraph > /private/tmp/ag-attrgraph-disassembly.txt
 ```
 
-SwiftUI reexporta SwiftUICore (`xcrun dyld_info -linked_dylibs /System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI`), por eso la implementación Swift del setter se localiza en el desensamblado de SwiftUICore. Las direcciones corresponden al contenido del dyld shared cache; no se afirma haber extraído un Mach-O independiente. No se modificó código ni se ejecutaron suites o benchmarks.
+SwiftUI reexports SwiftUICore (`xcrun dyld_info -linked_dylibs /System/Library/Frameworks/SwiftUI.framework/Versions/A/SwiftUI`), which is why the Swift setter implementation is located in SwiftUICore disassembly. The addresses correspond to dyld shared-cache contents; no claim is made that a standalone Mach-O was extracted. No code was changed and no suites or benchmarks were run.
 
-## 27. Regresiones de VALUES tras `4d4a7e8`: revisión de tres semillas
+## 27. VALUES regressions after `4d4a7e8`: review of three seeds
 
-Se revisaron las semillas 53, 136 y 237 con el control padre/candidato ya registrado en §23. El control exportó el padre `4d4a7e8^` y el fixture a `/private/tmp/ag-values-parent-control/AttributeGraph`, los compiló con `tools/GraphContinuationProbe/build.py` en Debug y Release, y usó `compare.py` contra el mismo nativo. El padre coincidió en las tres semillas en ambas configuraciones; el candidato `4d4a7e8` reprodujo las divergencias descritas abajo. El diff de `4d4a7e8^..4d4a7e8` cambia la política de `Attribute(value:)` de `.equatableAlways` a `.bitwise` en `Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`.
+Seeds 53, 136, and 237 were reviewed using the parent/candidate control already recorded in §23. The control exported parent `4d4a7e8^` and the fixture to `/private/tmp/ag-values-parent-control/AttributeGraph`, built them with `tools/GraphContinuationProbe/build.py` in Debug and Release, and ran `compare.py` against the same native binary. The parent matched all three seeds in both configurations; candidate `4d4a7e8` reproduced the divergences below. The `4d4a7e8^..4d4a7e8` diff changes the `Attribute(value:)` policy from `.equatableAlways` to `.bitwise` in `Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`.
 
 | Semilla | Configuración con diferencia | Primera divergencia nativo vs motor | Clasificación y operación |
 |---|---|---|---|
-| 53 | Debug y Release | op 21: `val_rd:v1(out=0,ec=1)` vs `ec=2`; el valor observado es igual. | Solo contador. La divergencia aparece al leer `v1` en op 21; las escrituras relevantes registradas son `-0.0` en op 12 y `0.0` en op 20. |
-| 136 | Debug; Release coincide | op 22: `val_rd:v0(out=3,ec=1)` vs `ec=2`; el valor observado es igual. | Solo contador. La divergencia aparece al leer `v0` en op 22; el registro de §23 identifica `v0` como `Array` y una escritura igual en op 15. |
-| 237 | Debug y Release | op 29: `val_rd:v0(out=0,ec=1)` vs `ec=2`; el valor observado es igual. | Solo contador. La divergencia aparece al leer `v0` en op 29; la escritura previa relevante es `-0.0` en op 23. La escritura de op 30 ocurre después de esa primera diferencia. |
+| 53 | Debug and Release | op 21: `val_rd:v1(out=0,ec=1)` vs `ec=2`; the observed value matches. | Counter only. The divergence appears when reading `v1` at op 21; relevant recorded writes are `-0.0` at op 12 and `0.0` at op 20. |
+| 136 | Debug; Release matches | op 22: `val_rd:v0(out=3,ec=1)` vs `ec=2`; the observed value matches. | Counter only. The divergence appears when reading `v0` at op 22; §23 identifies `v0` as an `Array` and records an equal write at op 15. |
+| 237 | Debug and Release | op 29: `val_rd:v0(out=0,ec=1)` vs `ec=2`; the observed value matches. | Counter only. The divergence appears when reading `v0` at op 29; the relevant preceding write is `-0.0` at op 23. The op 30 write occurs after this first difference. |
 
-**Causa y alcance de la evidencia.** El control padre/candidato atribuye causalmente el conjunto de regresiones a `4d4a7e8`: el padre no las presenta y el candidato sí; el commit cambia únicamente la política de creación de `Attribute(value:)`. Por tanto, la causa a nivel de cambio es `.bitwise` en esa vía. Las tres divergencias son de evaluación adicional (`ec=`), no de valor. Esto **no** prueba que el comparador bitwise directo esté mal para `Attribute(value:)`, cuyo comportamiento nativo medido está en §§12–19; tampoco identifica qué decisión de invalidación posterior convierte cada escritura en una evaluación adicional. No hay dump byte a byte por escritura para estas tres trazas. La causa mecanística individual queda pendiente.
+**Cause and scope of the evidence.** The parent/candidate control causally attributes this set of regressions to `4d4a7e8`: the parent does not show them and the candidate does; the commit changes only the `Attribute(value:)` creation policy. The cause at the change level is therefore `.bitwise` on that path. All three divergences are extra evaluations (`ec=`), not value differences. This **does not** prove that direct bitwise comparison is wrong for `Attribute(value:)`, whose measured native behavior is in §§12–19; nor does it identify which subsequent invalidation decision turns each write into an extra evaluation. There is no byte-by-byte dump per write for these traces. The individual mechanism remains unresolved.
 
 **Comandos/evidencia.** El control previo quedó registrado en §23: `python3 tools/GraphContinuationProbe/build.py --scratch /private/tmp/ag-values-parent-control/debug --configuration debug` y el equivalente `--configuration release`, seguido de `python3 tools/GraphContinuationProbe/compare.py` para `VALUES`, starts `53 136 237`, count `1`. En esta revisión se intentó reconstruir la evidencia en scratch nuevo con `python3 tools/GraphContinuationProbe/build.py --scratch /private/tmp/ag-values-audit-current-debug --configuration debug`; falló antes de lanzar los binarios porque no está instalado el módulo temporal `AttributeGraph` en `/private/tmp/sag-native-interfaces` (`no such module 'AttributeGraph'`, log `/private/tmp/ag-values-audit-current-debug/build-native-debug.log`). Por ello, las cifras de la tabla son la evidencia conservada en §23, no una reproducción nueva de este turno.
 
-## 28. Inventario de políticas en llamadas de `makeInput` y `makeRule` de SwiftUICore
+## 28. Policy inventory for SwiftUICore `makeInput` and `makeRule` calls
 
-Método: `rg -n 'makeInput\\(|makeRule\\(' SwiftUICore/Sources --glob '*.swift'` encuentra **73 sitios de llamada**. `Graph.makeInput` y ambas sobrecargas de `Graph.makeRule` declaran `comparison: ValuePolicy = .viewValue` (`AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:465,717,729`). Por eso, los sitios listados como predeterminados usan efectivamente `.viewValue`. Se inventarían las invocaciones literales; no se incluye `makeStatefulRule` ni `makeMap`.
+Method: `rg -n 'makeInput\(|makeRule\(' SwiftUICore/Sources --glob '*.swift'` finds **73 call sites**. `Graph.makeInput` and both `Graph.makeRule` overloads declare `comparison: ValuePolicy = .viewValue` (`AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:465,717,729`). Therefore, sites listed as default effectively use `.viewValue`. This inventories literal invocations; `makeStatefulRule` and `makeMap` are excluded.
 
-### Sitios explícitos: 21
+### Explicit sites: 21
 
 | Política suministrada | Llamadas exactas y papel |
 |---|---|
@@ -365,11 +365,11 @@ Método: `rg -n 'makeInput\\(|makeRule\\(' SwiftUICore/Sources --glob '*.swift'`
 | `.comparison(.equatableAlways)` — 1 | `Views/State.swift:44`: input `UInt64 versionAttr` de `@State`; compara la versión, no el valor genérico de `@State`. |
 | `.comparison(.equatableUnlessPOD)` — 19 | `Views/AnyView.swift:41` (vista dinámica); `Views/TupleView.swift:68,192,203,206,219,222,226,242` (entradas de vistas hijas); `Layout/HStack.swift:75` (vista hija); `Views/View.swift:136` (resultado de `OptionalUnwrapRule`; el argumento explícito está en línea 138); `Host/GraphHost.swift:76–82` (Time, EnvironmentValues, Transaction, dos seeds, hidden-for-reuse y preference keys) y `Host/GraphHost.swift:423` (vista raíz). |
 
-El raw `3` de `@State` confirmado en §26 pertenece a la comparación del valor escrito por el setter nativo; en las llamadas SwiftUICore de arriba, raw `3` aparece en `versionAttr` y en la señal se usa `.stateWrite`. El código local no declara una llamada de `makeInput`/`makeRule` que aplique `0x103` al valor genérico almacenado por `@State`.
+The raw `3` for `@State` confirmed in §26 belongs to comparison of the value written by the native setter; in the SwiftUICore calls above, raw `3` appears on `versionAttr`, while the signal uses `.stateWrite`. The local code does not declare a `makeInput`/`makeRule` call applying `0x103` to the generic value stored by `@State`.
 
-### Sitios que heredan el default `.viewValue`: 52
+### Sites inheriting the `.viewValue` default: 52
 
-Cada número es una línea con una llamada; todos usan el default de `Graph.swift:465` o `717/729`.
+Each number is a source line containing a call; all use the default from `Graph.swift:465` or `717/729`.
 
 | Archivo | Líneas | Papel observado en el código |
 |---|---|---|
@@ -397,87 +397,87 @@ Cada número es una línea con una llamada; todos usan el default de `Graph.swif
 | `Drawing/RadialGradient.swift` | 40, 83 | `LayoutComputer` |
 | `Drawing/LinearGradient.swift` | 76 | `LayoutComputer` |
 
-Los 52 defaults no son evidencia de que todos esos valores tengan la semántica nativa de `viewValue`: son la política que el motor les asigna por omisión. La etiqueta de papel se deduce del tipo/variable alrededor de la llamada en el archivo indicado.
+The 52 defaults are not evidence that all these values have native `viewValue` semantics; they are the policy assigned by default in the engine. Each role label is inferred from the type/variable surrounding the call in the referenced file.
 
-### Contraste con las mediciones y discrepancias a revisar
+### Comparison with measurements and discrepancies to review
 
-- **`Attribute(value:)`:** §§12–19 y §22 miden la vía del constructor Apple y justifican `.bitwise` ahí. Ninguna de las 73 llamadas inventariadas es una invocación textual a `Attribute(value:)`; no se debe propagar automáticamente esa conclusión a todas las entradas de SwiftUICore.
-- **Vistas y `viewValue`:** la matriz de `ESCENARIO-OBSERVABLE-STATE.md` (§§ inicial y R5) muestra para los casos probados que valores POD de vista siguen bytes incluso ante `==` adversario, mientras valores compuestos pueden involucrar igualdad de campos y tener una pasada fría adicional. Los sitios explícitos `.equatableUnlessPOD` y los 52 defaults `.viewValue` coinciden en varios controles medidos, pero la equivalencia universal no queda probada: `.equatableUnlessPOD` cae a bytes para un valor no-POD no-Equatable como conjunto, mientras `.viewValue` puede recorrer campos. Los agregados de vista no medidos quedan pendientes.
-- **`@State`: discrepancia estática identificada.** El nativo compara el valor propuesto por el setter con `compareValues`, modo `EquatableAlways` más COW (`0x103`, §26), y las mediciones calientes de `ESCENARIO-OBSERVABLE-STATE.md` muestran supresión/actualización de acuerdo con `==` en los controles adversarios. En SwiftUICore, `.stateWrite` se aplica a la señal `Void` (`State.swift:41`), no a `Value`; `StoredLocation.applyWrite` siempre reemplaza el valor e incrementa la versión (`StoredLocation.swift:63–68`), cuyo atributo es `.equatableAlways` (`State.swift:44`). **Por inspección estática**, el setter local no tiene un guard de igualdad del nuevo valor antes de actualizar versión e invalidar. Es una discrepancia con los casos nativos calientes iguales y merece una prueba específica; no se ejecutó prueba en este bloque, así que no se declara aquí una reproducción dinámica del fallo.
-- **Environment:** hay un input raíz `EnvironmentValues` con `.equatableUnlessPOD` (`GraphHost.swift:77`), reglas `ChildEnvironment` con default `.viewValue` (`View+Modifiers.swift:181`) y getters/transforms de environment fuera de estas 73 llamadas. No hay llamada directa con `ValuePolicy.environment` en este inventario. §§24–26 y `ESCENARIO-OBSERVABLE-STATE.md` muestran diferencias frío/caliente y no confirman una única política interna nativa para environment. **Resultado: no se puede declarar coincidencia ni discrepancia universal**; el root input y las reglas derivadas deben auditarse por separado.
-- **Outputs internos restantes:** `DisplayList`, `LayoutComputer`, reglas de contenido, preferencias, `Time`, `Transaction`, seeds y flags de host no tienen una matriz nativa por tipo en §§12–26. Su default es una decisión actual del motor, no una política medida; quedan sin validar contra el oráculo.
+- **`Attribute(value:)`:** §§12–19 and §22 measure the Apple-constructor path and support `.bitwise` there. None of the 73 inventoried calls is a literal `Attribute(value:)` invocation; that conclusion must not be automatically extended to every SwiftUICore input.
+- **Views and `viewValue`:** the matrix in `ESCENARIO-OBSERVABLE-STATE.md` (initial and R5 sections) shows that, in tested cases, view POD values compare by bytes even with adversarial `==`, while composites may use field equality and have an extra cold pass. Explicit `.equatableUnlessPOD` sites and the 52 `.viewValue` defaults agree in several measured controls, but universal equivalence is unproven: `.equatableUnlessPOD` falls back to bytes for a non-POD, non-Equatable value as a whole, while `.viewValue` may traverse fields. Unmeasured view aggregates remain pending.
+- **`@State`: static discrepancy identified.** Native compares the value proposed by the setter with `compareValues`, mode `EquatableAlways` plus COW (`0x103`, §26), and warm measurements in `ESCENARIO-OBSERVABLE-STATE.md` show suppression/updates according to `==` in adversarial controls. In SwiftUICore, `.stateWrite` applies to the `Void` signal (`State.swift:41`), not to `Value`; `StoredLocation.applyWrite` always replaces the value and increments the version (`StoredLocation.swift:63–68`), whose attribute is `.equatableAlways` (`State.swift:44`). **By static inspection**, the local setter has no equality guard on the proposed value before updating the version and invalidating. This differs from the equal warm native cases and warrants a targeted test; no test ran in this block, so this is not claimed as a dynamic reproduction.
+- **Environment:** there is a root `EnvironmentValues` input using `.equatableUnlessPOD` (`GraphHost.swift:77`), `ChildEnvironment` rules defaulting to `.viewValue` (`View+Modifiers.swift:181`), and environment getters/transforms outside these 73 calls. This inventory has no direct call using `ValuePolicy.environment`. §§24–26 and `ESCENARIO-OBSERVABLE-STATE.md` show cold/warm differences and do not confirm a single native internal policy for environment. **Result: universal agreement or disagreement cannot be claimed**; the root input and derived rules must be audited separately.
+- **Other internal outputs:** `DisplayList`, `LayoutComputer`, content rules, preferences, `Time`, `Transaction`, seeds, and host flags have no per-type native matrix in §§12–26. Their defaults are current engine choices, not measured policies; validation against the oracle remains open.
 
-**Comandos del inventario y referencias:** `rg -n 'makeInput\\(|makeRule\\(' SwiftUICore/Sources --glob '*.swift'` (73 sitios); `rg -n 'func make(Input|Rule)|comparison:.*=' AttributeGraph/Sources/SwiftAttributeGraph --glob '*.swift'` (defaults); lecturas de `Graph.swift:465,717,729`, `State.swift:20–51`, `StoredLocation.swift:49–68`, `ValueComparator.swift:36–65`, y `ComparisonPlan.swift:1–85`; mediciones en §24, §26 y `ESCENARIO-OBSERVABLE-STATE.md`. No se cambió código ni se ejecutaron pruebas.
+**Inventory commands and references:** `rg -n 'makeInput\(|makeRule\(' SwiftUICore/Sources --glob '*.swift'` (73 sites); `rg -n 'func make(Input|Rule)|comparison:.*=' AttributeGraph/Sources/SwiftAttributeGraph --glob '*.swift'` (defaults); review of `Graph.swift:465,717,729`, `State.swift:20–51`, `StoredLocation.swift:49–68`, `ValueComparator.swift:36–65`, and `ComparisonPlan.swift:1–85`; measurements in §24, §26, and `ESCENARIO-OBSERVABLE-STATE.md`. No code was changed and no tests were run.
 
-## 29. Prueba de caracterización de escrituras de `@State` en SwiftUICore
+## 29. Characterization test for `@State` writes in SwiftUICore
 
-Se añadió [StateWritePolicyTests.swift](../../SwiftUICore/Tests/SAGCoreTests/StateWritePolicyTests.swift), con un test que observa reevaluaciones de una regla dependiente tras una escritura igual y otra distinta de `@State`. Incluye `Int`, `Double` (`+0.0` → `-0.0`), `Array` de igual contenido y un tipo `Equatable` cuya igualdad considera iguales dos representaciones distintas. La expectativa codifica el comportamiento caliente medido: igualdad según `Equatable` no debe reevaluar; valor distinto sí.
+Added [StateWritePolicyTests.swift](../../SwiftUICore/Tests/SAGCoreTests/StateWritePolicyTests.swift), with a test that observes dependent-rule reevaluations after an equal and a different `@State` write. It covers `Int`, `Double` (`+0.0` → `-0.0`), an `Array` with equal contents, and an `Equatable` type whose equality treats two different representations as equal. The expectation encodes measured warm behavior: `Equatable` equality should not reevaluate; a different value should.
 
-**Resultado de la verificación:** se intentó ejecutar `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-state-red --filter StateWritePolicyTests` desde `SwiftUICore`, con caches aislados y salida en `/private/tmp/sagcore-state-red-build.log`. El paquete no llegó a compilar el test: los tipos `AnimatableValueRule`, `DisplayListItemRule` y `ViewBodyRule` no conforman al protocolo `StatefulRule`, que ahora requiere `mutating func updateValue()`. Por ello la aserción no llegó a fallar ni a pasar; el test está escrito, pero todavía **no se ha demostrado como prueba roja**. No se cambió código de producción ni se tocó `SwiftAttributeGraph` en esta tarea.
+**Verification result:** attempted `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-state-red --filter StateWritePolicyTests` from `SwiftUICore`, with isolated caches and output at `/private/tmp/sagcore-state-red-build.log`. The package did not compile the test: `AnimatableValueRule`, `DisplayListItemRule`, and `ViewBodyRule` do not conform to `StatefulRule`, which now requires `mutating func updateValue()`. Therefore, the assertion neither failed nor passed; the test was written but **has not been demonstrated as a red test**. No production code or `SwiftAttributeGraph` was changed in this task.
 
-**Propuesta, sin implementar:** comparar el valor propuesto contra el valor almacenado en el camino de escritura de `StoredLocation` usando la misma política observada en `StoredLocationBase.set` (`compareValues`, opciones `0x103`, §26), antes de encolar/aplicar la escritura que aumenta la versión e invalida la señal. La comparación debe corresponder al valor genérico guardado; `.stateWrite` sobre `Attribute<Void>` es solo la señal y no basta. El gate debe suprimir la mutación únicamente cuando la comparación indique igualdad, preservando la escritura y la invalidación para valores distintos. No se modifica el comparador del motor dentro de esta tarea.
+**Proposal, not implemented:** compare the proposed value with the stored value on `StoredLocation`'s write path using the same policy observed in `StoredLocationBase.set` (`compareValues`, options `0x103`, §26), before queuing/applying the write that increments the version and invalidates the signal. The comparison must apply to the stored generic value; `.stateWrite` on `Attribute<Void>` is only the signal and is insufficient. The gate should suppress mutation only when comparison reports equality, preserving the write and invalidation for different values. The engine comparator is not changed in this task.
 
-**Pruebas relacionadas:** el nuevo test cubre los cuatro tipos/casos y espera una reevaluación para el valor distinto. `SwiftUICore/Tests/SAGCoreTests/EnvironmentTests.swift` ya caracteriza cortes de igualdad de `EnvironmentValues`, y `ViewInputsOutputsTests.swift` caracteriza el corte de una vista igual; no son pruebas de escrituras de `@State` y no deberían cambiar por este ajuste. La compilación bloqueada impidió confirmar el test nuevo y la suite.
+**Related tests:** the new test covers the four types/cases and expects reevaluation for a different value. `SwiftUICore/Tests/SAGCoreTests/EnvironmentTests.swift` already characterizes equality cuts for `EnvironmentValues`, and `ViewInputsOutputsTests.swift` characterizes a cut for an equal view; neither tests `@State` writes, and neither should change because of this adjustment. The blocked build prevented verification of the new test and suite.
 
-## 30. Repetición de semillas VALUES 53, 136 y 237 en Debug y Release
+## 30. Repeating VALUES seeds 53, 136, and 237 in Debug and Release
 
-Se regeneró `/private/tmp/sag-native-interfaces/AttributeGraph` para reparar la ausencia del módulo que impedía compilar la sonda. Se usó `tools/NativeProbe/run.py` únicamente para preparar interfaces y el stub local del SDK; no se ejecutó el probe general. Después se construyó el fixture de `GraphContinuationProbe` para ambas configuraciones y se repitió tres veces cada semilla con `compare.py`, fase `VALUES`, 40 operaciones, un worker y un proceso por semilla. Los binarios propios se construyeron desde el checkout cuyo `HEAD` es `4d4a7e8`.
+`/private/tmp/sag-native-interfaces/AttributeGraph` was regenerated to restore the missing module that prevented the probe from compiling. `tools/NativeProbe/run.py` was used only to prepare interfaces and the local SDK stub; the general probe was not run. The `GraphContinuationProbe` fixture was then built in both configurations, and each seed was repeated three times with `compare.py`, phase `VALUES`, 40 operations, one worker, and one process per seed. The engine binaries were built from the checkout at `HEAD 4d4a7e8`.
 
 | Semilla | Debug, 3 repeticiones | Release, 3 repeticiones | Primera diferencia | Clasificación |
 |---|---|---|---|---|
-| 53 | Diferencia en las 3 | Diferencia en las 3 | op 21: nativo `val_rd:v1(out=0,ec=1)`, motor `val_rd:v1(out=0,ec=2)` | Solo contador de evaluaciones; valor igual. |
-| 136 | Diferencia en las 3 | Sin diferencias en las 3 | op 22 en Debug: nativo `val_rd:v0(out=3,ec=1)`, motor `val_rd:v0(out=3,ec=2)` | Solo contador; Debug/Release difieren. |
-| 237 | Diferencia en las 3 | Diferencia en las 3 | op 29: nativo `val_rd:v0(out=0,ec=1)`, motor `val_rd:v0(out=0,ec=2)` | Solo contador de evaluaciones; valor igual. |
+| 53 | Difference in all 3 | Difference in all 3 | op 21: native `val_rd:v1(out=0,ec=1)`, engine `val_rd:v1(out=0,ec=2)` | Evaluation counter only; value matches. |
+| 136 | Difference in all 3 | No differences in all 3 | op 22 in Debug: native `val_rd:v0(out=3,ec=1)`, engine `val_rd:v0(out=3,ec=2)` | Counter only; Debug and Release differ. |
+| 237 | Difference in all 3 | Difference in all 3 | op 29: native `val_rd:v0(out=0,ec=1)`, engine `val_rd:v0(out=0,ec=2)` | Evaluation counter only; value matches. |
 
-**Causa y límites.** La variación de configuración queda confirmada para la semilla 136; por tanto, no se generaliza su divergencia de Debug a Release. El control padre/candidato documentado en §23 reporta que el padre `4d4a7e8^` coincide en estas semillas y el candidato presenta estas diferencias; el diff del commit cambia la comparación de `Attribute(value:)` de `.equatableAlways` a `.bitwise` (`Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`). Esto apoya que el cambio de política es la causa a nivel de commit de las nuevas diferencias. Las trazas actuales solo prueban reevaluación adicional con salida de valor igual; no identifican por sí mismas la transición interna que elevó `ec`, ni demuestran una falla de la comparación byte a byte directa. Esa causa mecanística queda pendiente.
+**Cause and limitations.** The configuration-dependent result is confirmed for seed 136; its Debug divergence is therefore not generalized to Release. The parent/candidate control documented in §23 reports that parent `4d4a7e8^` matches these seeds and the candidate shows the differences; the commit diff changes `Attribute(value:)` comparison from `.equatableAlways` to `.bitwise` (`Sources/SwiftAttributeGraph/Attribute/Attribute+AppleCreation.swift`). This supports the policy change as the commit-level cause of the new differences. Current traces show only extra reevaluation with an unchanged output value; they do not identify the internal transition that raised `ec`, nor demonstrate a failure of direct byte comparison. The specific mechanism remains open.
 
-**Corrección acotada propuesta, no implementada:** no revertir globalmente `.bitwise`, porque eliminaría las 161 coincidencias VALUES registradas en §22. Primero aislar una secuencia roja mínima para cada clase que solo diverge en contador y confirmar, con salida del nativo y del motor, el punto donde el comparador decide actualizar. Después introducir una política/ramal más específico en el sitio de creación o escritura que reproduzca la política nativa medida allí, manteniendo `.bitwise` para los casos de `Attribute(value:)` que explican las 161 semillas recuperadas. No asignar una política por tipo sin medir la misma operación y tipo en el nativo.
+**Proposed scoped correction, not implemented:** do not globally revert `.bitwise`, because that would remove the 161 VALUES matches recorded in §22. First isolate a minimal failing sequence for each counter-only divergence class and confirm, from native and engine output, where the comparator decides to update. Then introduce a more specific policy/branch at the creation or write site that reproduces the native policy measured there, while retaining `.bitwise` for the `Attribute(value:)` cases that explain the 161 recovered seeds. Do not assign a policy by type without measuring the same operation and type natively.
 
-**Comandos ejecutados y resultados:** preparación de interfaces mediante `prepare_interfaces(Path('/private/tmp/sag-native-interfaces'), sdk)` de `tools/NativeProbe/run.py` (completada tras habilitar acceso de red); `python3 tools/GraphContinuationProbe/build.py --scratch /private/tmp/ag-values-recheck-debug --configuration debug` y el equivalente `--configuration release` (ambos completados). Para cada repetición se invocó `compare.py` con los binarios `native-debug` y `own/arm64-apple-macosx/debug/Probe` (o los equivalentes de Release), `--phases VALUES --starts 53 136 237 --count 1 --ops 40 --workers 1`, y una ruta `--output` distinta (`repeat-1`, `repeat-2`, `repeat-3`). Logs, `summary.json` y trazas están bajo `/private/tmp/ag-values-recheck-debug/` y `/private/tmp/ag-values-recheck-release/`. No se editó producción ni se ejecutó la suite de AttributeGraph.
+**Commands and results:** interfaces were prepared with `prepare_interfaces(Path('/private/tmp/sag-native-interfaces'), sdk)` from `tools/NativeProbe/run.py` (completed after network access was enabled); `python3 tools/GraphContinuationProbe/build.py --scratch /private/tmp/ag-values-recheck-debug --configuration debug` and the corresponding `--configuration release` both completed. For each repetition, `compare.py` was invoked with `native-debug` and `own/arm64-apple-macosx/debug/Probe` (or their Release equivalents), using `--phases VALUES --starts 53 136 237 --count 1 --ops 40 --workers 1` and a distinct `--output` path (`repeat-1`, `repeat-2`, `repeat-3`). Logs, `summary.json`, and traces are under `/private/tmp/ag-values-recheck-debug/` and `/private/tmp/ag-values-recheck-release/`. Production code was not edited and the AttributeGraph suite was not run.
 
-## 31. Diagnóstico de conformidad `StatefulRule` en SwiftUICore
+## 31. Diagnosing `StatefulRule` conformance in SwiftUICore
 
-### Compilación observada
+### Observed build
 
-Desde `SwiftUICore`, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift build --disable-sandbox --scratch-path /private/tmp/sagcore-diag-build` terminó con **exit 1**. Salida completa: `/private/tmp/sagcore-diag-build-final.log`. El compilador indica que `AnimatableValueRule`, `DisplayListItemRule<V,S,T>` y `ViewBodyRule<V>` no conforman a `StatefulRule`, y señala que el protocolo requiere `mutating func updateValue()` sin argumentos (`AttributeGraph/Sources/SwiftAttributeGraph/Rule/StatefulRule.swift:16`).
+From `SwiftUICore`, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift build --disable-sandbox --scratch-path /private/tmp/sagcore-diag-build` exited with **code 1**. Full output: `/private/tmp/sagcore-diag-build-final.log`. The compiler reports that `AnimatableValueRule`, `DisplayListItemRule<V,S,T>`, and `ViewBodyRule<V>` do not conform to `StatefulRule`, whose requirement is `mutating func updateValue()` with no arguments (`AttributeGraph/Sources/SwiftAttributeGraph/Rule/StatefulRule.swift:16`).
 
-La prueba filtrada `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-diag-test --filter StateWritePolicyTests` terminó con **exit 1**; salida completa: `/private/tmp/sagcore-diag-test.log`. Se detuvo por las mismas no conformidades durante la emisión del módulo SAGCore; no ejecutó `StateWritePolicyTests`, así que todavía no establece un resultado rojo o verde para las aserciones de `@State`.
+The filtered test command `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-diag-test --filter StateWritePolicyTests` exited with **code 1**; full output: `/private/tmp/sagcore-diag-test.log`. It stopped on the same conformance errors while emitting the SAGCore module. `StateWritePolicyTests` did not run, so this does not establish a red or green result for the `@State` assertions.
 
-### Diagnóstico por regla
+### Rule-by-rule diagnosis
 
 | Regla | Implementación actual | Origen según `git blame`/`git log` | Diagnóstico y ajuste mínimo propuesto |
 |---|---|---|---|
-| `AnimatableValueRule` | `public mutating func updateValue(_ context: inout RuleContext<Double>)` (`SwiftUICore/Sources/SAGCore/Animation/AnimatableValueRule.swift:46`) | Commit `76c636b`, 2026-11-20, `Add C9 step 1: animatable value jumps without animation`. | Firma antigua. Cambiar a `public mutating func updateValue()` y reemplazar los accesos a `context.value`/`context.hasValue` por las propiedades `value`/`hasValue` del protocolo dentro del contexto activo. |
-| `DisplayListItemRule` | `public mutating func updateValue(_ context: inout RuleContext<DisplayListItem>)` (`SwiftUICore/Sources/SAGCore/DisplayList/DisplayListItemRule.swift:70`) | Commit `5e5986a`, 2026-11-20, `Add C8 display list item rule with content exclusion cut`. | Firma antigua. Cambiar a `public mutating func updateValue()` y usar la propiedad activa `context` de `StatefulRule` para `anyInputsChanged`, conservando las demás lecturas/escrituras. |
-| `ViewBodyRule` | `mutating func updateValue(_ context: inout RuleContext<V.Body>)` (`SwiftUICore/Sources/SAGCore/Views/View.swift:66`) | Commit `a115f96`, 2026-11-24, `fix(view): bind dynamic properties to GraphHost and pass host in GraphInputs`. | Firma antigua. Cambiar a `mutating func updateValue()` y escribir el resultado con la propiedad `value` de `StatefulRule`; mantener la inicialización de `DynamicPropertyCache`. |
+| `AnimatableValueRule` | `public mutating func updateValue(_ context: inout RuleContext<Double>)` (`SwiftUICore/Sources/SAGCore/Animation/AnimatableValueRule.swift:46`) | Commit `76c636b`, 2026-11-20, `Add C9 step 1: animatable value jumps without animation`. | Old signature. Change it to `public mutating func updateValue()` and replace `context.value`/`context.hasValue` accesses with the protocol's `value`/`hasValue` properties in the active context. |
+| `DisplayListItemRule` | `public mutating func updateValue(_ context: inout RuleContext<DisplayListItem>)` (`SwiftUICore/Sources/SAGCore/DisplayList/DisplayListItemRule.swift:70`) | Commit `5e5986a`, 2026-11-20, `Add C8 display list item rule with content exclusion cut`. | Old signature. Change it to `public mutating func updateValue()` and use `StatefulRule`'s active `context` property for `anyInputsChanged`, preserving the other reads and writes. |
+| `ViewBodyRule` | `mutating func updateValue(_ context: inout RuleContext<V.Body>)` (`SwiftUICore/Sources/SAGCore/Views/View.swift:66`) | Commit `a115f96`, 2026-11-24, `fix(view): bind dynamic properties to GraphHost and pass host in GraphInputs`. | Old signature. Change it to `mutating func updateValue()` and write the result through `StatefulRule`'s `value` property; retain `DynamicPropertyCache` initialization. |
 
-### Clasificación y origen del desfase
+### Classification and source of the mismatch
 
-No es un simple renombre: cada tipo sí tiene un método homónimo, pero **su firma no satisface el requisito actual**, por lo que falta el testigo exacto `updateValue()`. En M3, commit `aae466c` del 2026-11-14, el protocolo originalmente exigía `mutating func updateValue(_ context: inout RuleContext<Value>)`. El commit `b98f4c1` del 2026-11-27 cambió la API al formato sin argumentos y añadió contexto activo (`ThreadLocalGraph`), indicando en su descripción que las reglas de prueba existentes se migraban al nuevo formato. Las tres implementaciones de SwiftUICore conservaron la firma previa; el cambio de API entre dos repositorios dejó desactualizadas esas conformidades.
+This is not a simple rename: each type has a similarly named method, but **its signature does not meet the current requirement**, so the exact `updateValue()` witness is missing. In M3, commit `aae466c` (2026-11-14), the protocol originally required `mutating func updateValue(_ context: inout RuleContext<Value>)`. Commit `b98f4c1` (2026-11-27) changed the API to the no-argument form and added an active context (`ThreadLocalGraph`); its description says existing test rules were migrated to the new form. The three SwiftUICore implementations retained the old signature, leaving their conformances stale across the two repositories' API change.
 
-**Alcance de este registro:** diagnóstico y propuesta únicamente. No se aplicaron los tres cambios ni se modificó `SwiftAttributeGraph`. La prueba `StateWritePolicyTests` sigue sin ejecutarse; el siguiente paso requiere autorización para actualizar las reglas core y volver a correr el filtro.
+**Scope of this entry:** diagnosis and proposal only. The three changes were not applied, and `SwiftAttributeGraph` was not modified. `StateWritePolicyTests` still has not run; the next step requires authorization to update the core rules and rerun the filter.
 
-## 32. Migración de reglas core a la firma actual de `StatefulRule` y prueba de `@State`
+## 32. Migrating core rules to the current `StatefulRule` signature and testing `@State`
 
-### Cambios en SwiftUICore
+### Changes in SwiftUICore
 
-Se actualizaron solo las tres reglas cuya firma no conformaba con `StatefulRule.updateValue()`:
+Only the three rules whose signatures did not conform to `StatefulRule.updateValue()` were updated:
 
-- `Sources/SAGCore/Animation/AnimatableValueRule.swift`: `updateValue(_ context: inout RuleContext<Double>)` ahora es `updateValue()`; el cuerpo usa `hasValue`, `value` y `value = output` del contexto activo.
-- `Sources/SAGCore/DisplayList/DisplayListItemRule.swift`: `updateValue(_ context: inout RuleContext<DisplayListItem>)` ahora es `updateValue()`; conserva `context.anyInputsChanged(...)` mediante la propiedad activa del protocolo y escribe con `value = ...`.
-- `Sources/SAGCore/Views/View.swift`: `ViewBodyRule.updateValue(_ context: inout RuleContext<V.Body>)` ahora es `updateValue()` y escribe con `value = v.body`.
+- `Sources/SAGCore/Animation/AnimatableValueRule.swift`: `updateValue(_ context: inout RuleContext<Double>)` is now `updateValue()`; the body uses `hasValue`, `value`, and `value = output` from the active context.
+- `Sources/SAGCore/DisplayList/DisplayListItemRule.swift`: `updateValue(_ context: inout RuleContext<DisplayListItem>)` is now `updateValue()`; it retains `context.anyInputsChanged(...)` through the protocol's active property and writes with `value = ...`.
+- `Sources/SAGCore/Views/View.swift`: `ViewBodyRule.updateValue(_ context: inout RuleContext<V.Body>)` is now `updateValue()` and writes with `value = v.body`.
 
-No se cambió el comportamiento intencional de los cuerpos, la política de `@State` ni las llamadas de `makeInput`/`makeRule`. `SwiftAttributeGraph` no se modificó. `git diff --check` terminó sin salida, y el diff de producción contiene solo estas sustituciones de firma y acceso al contexto.
+The intended body behavior, `@State` policy, and `makeInput`/`makeRule` calls were not changed. `SwiftAttributeGraph` was not modified. `git diff --check` produced no output; the production diff contains only these signature and context-access substitutions.
 
-### Compilación y prueba dirigida
+### Build and focused test
 
-Desde `SwiftUICore`, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift build --disable-sandbox --scratch-path /private/tmp/sagcore-block32-build` terminó con **exit 0**. La salida completa, incluidas advertencias de caché SwiftPM/deprecaciones existentes, está en `/private/tmp/sagcore-block32-build.log`. No hubo errores de API adicionales.
+From `SwiftUICore`, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift build --disable-sandbox --scratch-path /private/tmp/sagcore-block32-build` exited with **code 0**. Full output, including existing SwiftPM cache/deprecation warnings, is at `/private/tmp/sagcore-block32-build.log`. There were no additional API errors.
 
-`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-block32-test --filter StateWritePolicyTests` compiló y ejecutó el test, pero terminó con **exit 1** y 8 incidencias: en los cuatro casos, después de escribir el valor igual el contador fue `2` en vez de `1` (`StateWritePolicyTests.swift:56`), y después del valor distinto fue `3` en vez de `2` (línea 63). La salida completa está en `/private/tmp/sagcore-block32-test.log`.
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-block32-test --filter StateWritePolicyTests` compiled and ran the test, but exited with **code 1** and 8 issues: in all four cases, after an equal write the counter was `2` instead of `1` (`StateWritePolicyTests.swift:56`), and after a different value it was `3` instead of `2` (line 63). Full output is at `/private/tmp/sagcore-block32-test.log`.
 
-**Interpretación:** para `Int`, `Double` `+0.0 → -0.0`, `Array` de igual contenido y el tipo con `Equatable` personalizado, la escritura igual sí ejecutó la regla dependiente. La escritura distinta también produjo una ejecución adicional. Por tanto, el hallazgo de que el setter local no suprime escrituras iguales queda demostrado por esta prueba; la prueba no indica que el valor final sea incorrecto.
+**Interpretation:** for `Int`, `Double` `+0.0 → -0.0`, an `Array` with equal contents, and the custom-`Equatable` type, an equal write did execute the dependent rule. The different write also produced an additional execution. Thus, this test demonstrates that the local setter does not suppress equal writes; it does not indicate that the final value is incorrect.
 
-### Suite existente
+### Existing test suite
 
 Se ejecutó `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-block32-all` (**exit 1**, salida completa `/private/tmp/sagcore-block32-all.log`). El resumen de Swift Testing informó **471 tests en 124 suites y 11 incidencias**. Fallaron tres funciones de test: la nueva `equalStateWritesDoNotReevaluateAndDifferentWritesDo` (8 incidencias) y dos preexistentes:
 
@@ -488,66 +488,66 @@ Ambas pruebas preexistentes se repitieron aisladas y volvieron a fallar; logs: `
 
 **Comandos:** compilación y filtro arriba; suite completa; además los filtros `--filter step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` y `--filter renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`, con el mismo scratch de la suite y salida aislada en los logs indicados. No se modificaron otras reglas o APIs.
 
-## 33. Línea base de los fallos de DynamicContainer y GraphHost
+## 33. Baseline for the DynamicContainer and GraphHost failures
 
-### Corridas aisladas en el árbol actual
+### Isolated runs on the current working tree
 
-Se ejecutó cada test tres veces en `SwiftUICore`, con `--skip-build` después de la primera compilación, usando `--filter` por nombre exacto. Las seis corridas fueron estables:
+Each test was run three times in `SwiftUICore`, using `--skip-build` after the initial build and filtering by exact test name. All six runs were stable:
 
 | Test | Corridas actuales | Resultado en cada corrida |
 |---|---|---|
-| `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` | `/private/tmp/sagcore-dynamic-r1.log` a `r3.log` | Las 3 fallan en `DynamicContainerTests.swift:305–306`: `nodeCount=12` frente a `9`; `liveSubgraphCount=6` frente a `3`. |
-| `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead` | `/private/tmp/sagcore-graphhost-r1.log` a `r3.log` | Las 3 fallan en `GraphHostTests.swift:373`: se observa `updateCallback` antes de `ruleRun`, pero el test espera `ruleRun` antes de `updateCallback`. |
+| `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` | `/private/tmp/sagcore-dynamic-r1.log` through `r3.log` | All 3 fail at `DynamicContainerTests.swift:305–306`: `nodeCount=12` vs. `9`; `liveSubgraphCount=6` vs. `3`. |
+| `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead` | `/private/tmp/sagcore-graphhost-r1.log` through `r3.log` | All 3 fail at `GraphHostTests.swift:373`: `updateCallback` is observed before `ruleRun`, while the test expects `ruleRun` before `updateCallback`. |
 
-Comando representativo: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --skip-build --scratch-path /private/tmp/sagcore-block32-all --filter <nombre-exacto>`. Cada corrida tiene su log separado; la suite completa está en `/private/tmp/sagcore-block32-all.log`.
+Representative command: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --skip-build --scratch-path /private/tmp/sagcore-block32-all --filter <exact-test-name>`. Each run has a separate log; the full suite log is `/private/tmp/sagcore-block32-all.log`.
 
-### Línea base previa al cambio de firma del protocolo
+### Baseline before the protocol signature change
 
-`SwiftUICore` sí es un repositorio Git: `git -C SwiftUICore rev-parse --show-toplevel` devuelve `.../SwiftUICore`, `HEAD=e837d01`, y `git show HEAD:<archivo>` confirma que las tres reglas conservan la firma antigua con parámetro. Se prepararon worktrees temporales limpios de `SwiftUICore@e837d01` y `AttributeGraph@f66c595` (`b98f4c1^`), junto con el `CoreGraphics` local enlazado en la ruta relativa requerida. El primer filtro compiló los targets y ejecutó cada test; las dos pruebas se repitieron tres veces con el binario construido:
+`SwiftUICore` is a Git repository: `git -C SwiftUICore rev-parse --show-toplevel` returns `.../SwiftUICore`, `HEAD=e837d01`, and `git show HEAD:<file>` confirms that all three rules retain the old parameterized signature. Clean temporary worktrees were prepared for `SwiftUICore@e837d01` and `AttributeGraph@f66c595` (`b98f4c1^`), together with the local `CoreGraphics` checkout linked at the required relative path. The initial filtered run built the targets and ran each test; both tests were then repeated three times using the built binary:
 
 | Test | Corridas de línea base | Clasificación |
 |---|---|---|
-| `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` | 3/3 fallan exactamente igual en las líneas 305–306 (`12` vs `9`; `6` vs `3`). Logs `/private/tmp/sagcore-baseline-dynamic-r1.log` a `r3.log`. | **Ya fallaba en la línea base**; no es una regresión introducida por el cambio de firma ni por los commits posteriores del motor. |
-| `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead` | 3/3 pasan. Logs `/private/tmp/sagcore-baseline-graphhost-r1.log` a `r3.log`. | **No fallaba en la línea base.** El fallo actual aparece en el motor posterior. |
+| `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` | 3/3 fail identically at lines 305–306 (`12` vs. `9`; `6` vs. `3`). Logs `/private/tmp/sagcore-baseline-dynamic-r1.log` through `r3.log`. | **Already failed at baseline**; it is not a regression introduced by the signature change or later engine commits. |
+| `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead` | 3/3 pass. Logs `/private/tmp/sagcore-baseline-graphhost-r1.log` through `r3.log`. | **Did not fail at baseline.** The current failure appears in a later engine revision. |
 
-La primera corrida de línea base compiló contra `AttributeGraph@f66c595` y `SwiftUICore@e837d01`; las repeticiones usaron `--skip-build`. Los worktrees se crearon con `git -C AttributeGraph worktree add --detach ... f66c595` y `git -C SwiftUICore worktree add --detach ... e837d01`. Desde el worktree de core se ejecutó `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-baseline-scratch --filter <nombre-exacto>`; las salidas están bajo `/private/tmp/sagcore-baseline-*.log`.
+The first baseline run built against `AttributeGraph@f66c595` and `SwiftUICore@e837d01`; repetitions used `--skip-build`. Worktrees were created with `git -C AttributeGraph worktree add --detach ... f66c595` and `git -C SwiftUICore worktree add --detach ... e837d01`. From the core worktree, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-baseline-scratch --filter <exact-test-name>` was run; outputs are under `/private/tmp/sagcore-baseline-*.log`.
 
-### Bisect acotado del fallo de GraphHost
+### Focused bisect of the GraphHost failure
 
-Para comparar el motor desde `b98f4c1` hasta `4d4a7e8`, se usó otra copia temporal del core en `e837d01` con solo la adaptación de las tres firmas ya presentes en el árbol de trabajo actual; no se tocó el árbol de trabajo real. Se probaron commits de la cadena de primer padre, con scratch nuevo por commit para evitar reutilizar objetos de otra revisión. Comando de cada punto: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path <scratch-del-commit> --filter renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`. Resultados observados: `b98f4c1` pasa; `d37c34f` pasa; `de6db48` pasa; `0992676` pasa; `0c7b23d` falla; `8755b54` falla; el `4d4a7e8` del árbol actual falla. Los logs del bisect están en `/private/tmp/ag-graphhost-bisect/test-*.log`.
+To compare engine revisions from `b98f4c1` through `4d4a7e8`, another temporary core copy at `e837d01` was used, containing only the three signature adaptations already present in the current working tree; the actual worktree was untouched. Commits on the first-parent chain were tested, each with a fresh scratch directory to avoid reusing build artifacts from another revision. Command at each point: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path <commit-scratch> --filter renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`. Results: `b98f4c1` passes; `d37c34f` passes; `de6db48` passes; `0992676` passes; `0c7b23d` fails; `8755b54` fails; current `4d4a7e8` fails. Bisect logs are under `/private/tmp/ag-graphhost-bisect/test-*.log`.
 
-**Primer commit que introduce el fallo observado en la cadena de primer padre:** `0c7b23d` (`fix(shared): align context counters and update requests with native behavior`), 28 nov. Su padre directo `0992676` pasa el test y `0c7b23d` falla. La prueba deja de coincidir en el orden de callback de actualización y evaluación de la regla. El diff se revisó con `git -C AttributeGraph show 0c7b23d -- Sources/SwiftAttributeGraph/Graph/Graph.swift Sources/SwiftAttributeGraph/Subgraph/Graph+NodeCache.swift`; agrega el drenaje de callbacks pendientes al comienzo de `Graph.update` y enruta `setNeedsUpdate`/callbacks al contexto activo.
+**First commit on the tested first-parent chain to introduce the observed failure:** `0c7b23d` (`fix(shared): align context counters and update requests with native behavior`), Nov. 28. Its direct parent `0992676` passes the test, while `0c7b23d` fails. The test's expected order of update callback and rule evaluation no longer matches. The diff was reviewed with `git -C AttributeGraph show 0c7b23d -- Sources/SwiftAttributeGraph/Graph/Graph.swift Sources/SwiftAttributeGraph/Subgraph/Graph+NodeCache.swift`; it adds draining pending callbacks at the start of `Graph.update` and routes `setNeedsUpdate`/callbacks through the active context.
 
-**Causa probable (inferida):** en `Sources/SwiftAttributeGraph/Graph/Graph.swift`, el commit agrega al inicio de `Graph.update` el drenaje `if isValid(subgraph), hasAnyPendingUpdateCallback { flushUpdateCallbackIfReady() }`. El mensaje del commit especifica que los callbacks pendientes se drenan antes de que `Subgraph.update` seleccione atributos. Esto concuerda directamente con el nuevo orden observado (`updateCallback` antes de `ruleRun`) frente al orden que exige la prueba. La corrida demuestra correlación temporal con `0c7b23d` y el diff ofrece un mecanismo consistente; no demuestra por sí sola que esa línea sea el único factor causal.
+**Likely cause (inferred):** in `Sources/SwiftAttributeGraph/Graph/Graph.swift`, the commit adds this drain at the beginning of `Graph.update`: `if isValid(subgraph), hasAnyPendingUpdateCallback { flushUpdateCallbackIfReady() }`. The commit message says pending callbacks are drained before `Subgraph.update` selects attributes. This directly matches the newly observed order (`updateCallback` before `ruleRun`) and the opposite order expected by the test. The run establishes a temporal correlation with `0c7b23d`, and the diff provides a consistent mechanism; by itself, it does not prove that this line is the sole cause.
 
-**Causa probable de `DynamicContainer` (inferida):** el fallo es reproducible con el motor `b98f4c1^`; la prueba espera que la retirada inmediata solicitada durante una evaluación devuelva al instante tres atributos y tres subgrafos al conteo base, pero el motor mantiene ese exceso en las tres corridas. Es un problema preexistente de limpieza/conteo de subgrafos dinámicos en el escenario de invalidación durante la regla, no causado por la migración de firmas ni por commits posteriores a `b98f4c1`. No se aisló más el mecanismo interno.
+**Likely `DynamicContainer` cause (inferred):** the failure reproduces with engine `b98f4c1^`. The test expects an immediate removal requested during evaluation to return three attributes and three subgraphs to the baseline count, but the engine retains the excess in all three runs. This is a pre-existing dynamic-subgraph cleanup/counting issue in the rule-invalidation scenario, not caused by the signature migration or commits after `b98f4c1`. The internal mechanism was not isolated further.
 
-Los worktrees temporales se retiraron al terminar. No se hizo benchmark ni se modificó código de producción o pruebas en los repositorios actuales. La única adición permanente de esta auditoría es esta sección.
+The temporary worktrees were removed afterward. No benchmark was run, and no production or test code was changed in the current repositories. This section is the only persistent addition from this audit.
 
-## 34. Orden nativo del callback durante el bracket de render de GraphHost
+## 34. Native callback order during the GraphHost render bracket
 
-### Procedencia de la expectativa del test
+### Origin of the test expectation
 
-`git log -S'renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead' -- Tests/SAGCoreTests/GraphHostTests.swift` localiza su incorporación en `44f23d3` (2026-11-20), commit **“Implement C2a full host update transaction cycle and continuation retry”**. `git blame -L 360,381 -- Tests/SAGCoreTests/GraphHostTests.swift` atribuye a ese commit el comentario del bracket y las líneas esperadas `ruleRun` antes de `updateCallback` (`GraphHostTests.swift:360-381`). El comentario cita `FASE2 §3.1-3.2`, cuyo diagrama enumera `ViewGraph.updateOutputs` antes de `AGGraphGetWeakValue`; no presenta una medición que compare directamente el callback con la ejecución de una regla. El propio test dice que el callback se drena en la lectura débil (`GraphHostTests.swift:371-378`).
+`git log -S'renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead' -- Tests/SAGCoreTests/GraphHostTests.swift` locates its introduction in `44f23d3` (2026-11-20), commit **“Implement C2a full host update transaction cycle and continuation retry”**. `git blame -L 360,381 -- Tests/SAGCoreTests/GraphHostTests.swift` attributes the bracket comment and the expected `ruleRun`-before-`updateCallback` lines to that commit (`GraphHostTests.swift:360-381`). The comment cites `FASE2 §3.1-3.2`, whose diagram lists `ViewGraph.updateOutputs` before `AGGraphGetWeakValue`; it does not provide a measurement directly comparing the callback with rule execution. The test itself says the callback is drained during the weak read (`GraphHostTests.swift:371-378`).
 
-La expectativa, por tanto, se escribió como parte del modelo del test en `44f23d3`, apoyándose en el bracket de render documentado, pero **no cita evidencia nativa para el orden relativo `ruleRun`/`updateCallback`**. Además, el test previo `updateCycleWithExplicitSetNeedsUpdateDeferredCallbackTransactionAndRootRuleRead` ya esperaba `updateCallback` antes de `ruleRun` para una lectura raíz directa (`GraphHostTests.swift:134-140`); son caminos distintos y el test del bracket no explica la diferencia con una medición.
+The expectation was therefore written as part of the test model in `44f23d3`, based on the documented render bracket, but **does not cite native evidence for the relative order of `ruleRun` and `updateCallback`**. An earlier test, `updateCycleWithExplicitSetNeedsUpdateDeferredCallbackTransactionAndRootRuleRead`, already expected `updateCallback` before `ruleRun` for a direct root read (`GraphHostTests.swift:134-140`). These are different paths, and the bracket test does not explain the difference with a measurement.
 
-### Orden visible en el binario nativo
+### Order observed in the native binary
 
-El volcado disponible de SwiftUICore es `NativeAttributeGraphBackendProbe/core/SwiftUICore_full_disass.txt`, imagen UUID `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72`; su cabecera en `SWIFTUICORE_FASE2_CICLO_GRAPHHOST.md:1` la identifica como macOS 15.8 y cache UUID `32E86D52-632D-3AF0-A485-E33C040789A0`. En esta auditoría `sw_vers` informó macOS 15.8.3, build `24H241`, pero **no pude demostrar que ese volcado de SwiftUICore corresponda exactamente al parche 15.8.3**. `dwarfdump --uuid tools/scratch/extracted_binaries/SwiftUICore` confirmó el UUID de la imagen. La extracción directa no se pudo repetir: el framework no existe como archivo en `/System/Library/Frameworks/SwiftUICore.framework`, `dyld_shared_cache_util` no está disponible mediante `xcrun`, y `dyld_info -disassemble` sobre la imagen extraída advierte `__DATA_CONST segment missing SG_READ_ONLY flag` y no produce un desensamblado utilizable. Se usó el volcado guardado y se verificó su UUID, sin atribuirle silenciosamente la versión de parche.
+The available SwiftUICore dump is `NativeAttributeGraphBackendProbe/core/SwiftUICore_full_disass.txt`, image UUID `6890D0C7-F5AE-3146-AB4C-9C73CC20DC72`; its header in `SWIFTUICORE_FASE2_CICLO_GRAPHHOST.md:1` identifies it as macOS 15.8, with cache UUID `32E86D52-632D-3AF0-A485-E33C040789A0`. During this audit, `sw_vers` reported macOS 15.8.3, build `24H241`, but **I could not prove that the SwiftUICore dump corresponds exactly to patch release 15.8.3**. `dwarfdump --uuid tools/scratch/extracted_binaries/SwiftUICore` confirmed the image UUID. Direct extraction could not be repeated: the framework does not exist as a file at `/System/Library/Frameworks/SwiftUICore.framework`, `dyld_shared_cache_util` is unavailable through `xcrun`, and `dyld_info -disassemble` on the extracted image warns `__DATA_CONST segment missing SG_READ_ONLY flag` and produces no usable disassembly. The saved dump was used and its UUID verified; the patch version was not silently assumed.
 
-En ese volcado, `ViewRendererHost.render(interval:updateDisplayList:targetTimestamp:)` comienza en `0x1e7a2fc58`; el cierre #2 comienza en `0x1e7a32b90` (`nm -nm tools/scratch/extracted_binaries/SwiftUICore` y `f2_calls.txt`). El desensamblado del cierre muestra esta secuencia:
+In that dump, `ViewRendererHost.render(interval:updateDisplayList:targetTimestamp:)` starts at `0x1e7a2fc58`; closure #2 starts at `0x1e7a32b90` (`nm -nm tools/scratch/extracted_binaries/SwiftUICore` and `f2_calls.txt`). Disassembly of the closure shows this sequence:
 
 1. `0x1e7a32c54`: `Update.dispatchActions()`.
 2. `0x1e7a32c64`: `ViewGraph.beginNextUpdate(at:)`.
 3. `0x1e7a32c6c`: `ViewGraph.updateOutputs(async: false)`.
 4. `0x1e7a32c70`: `Update.dispatchActions()` y, más tarde, `0x1e7a32d70`: `AGGraphGetWeakValue`.
 
-Dentro de `ViewGraph.updateOutputs(async:)` (`0x1e7a3cf18`), el orden de llamadas es `GraphHost.instantiateIfNeeded()` (`0x1e7a3cfbc`) y luego `AGSubgraphUpdate` (`0x1e7a3d0a0`), según `SWIFTUICORE_FASE2_CICLO_GRAPHHOST.md:3.1-3.2` y `f2_calls.txt`. SwiftUICore no llama explícitamente al callback en ese código: éste se registró desde `GraphHost.init(data:)` (`0x1e7679988`, `FASE2 §1.3`).
+Inside `ViewGraph.updateOutputs(async:)` (`0x1e7a3cf18`), calls occur in this order: `GraphHost.instantiateIfNeeded()` (`0x1e7a3cfbc`), then `AGSubgraphUpdate` (`0x1e7a3d0a0`), according to `SWIFTUICORE_FASE2_CICLO_GRAPHHOST.md:3.1-3.2` and `f2_calls.txt`. SwiftUICore does not explicitly call the callback in this code; it was registered from `GraphHost.init(data:)` (`0x1e7679988`, `FASE2 §1.3`).
 
-La posición relativa del callback y las reglas se confirma en el AttributeGraph nativo de macOS 15.8.3: `AttributeGraph-15.8.3-decompiled/misc/1b1a5cc84_AG_Subgraph_update.c`, función `AG::Subgraph::update` (`0x1b1a5cc84`), llama a `Graph::call_update` bajo la condición de callback pendiente antes de comprobar estado/flags y antes de inicializar el recorrido de subgrafos y nodos (C, primeras líneas ejecutables después de cargar `Graph*`; `sed -n '45,80p'` sobre el archivo). La imagen de AttributeGraph 15.8.3 está identificada en `CONTINUACION-GPT-BLOQUE1.md:14-25` por UUID `B8871E2F-044F-31C5-944E-9655E0979E9A`. En conjunto, la ruta nativa instancia las salidas, entra en `AGSubgraphUpdate`, entrega el callback pendiente y luego evalúa las reglas. La conclusión del orden es directa para AttributeGraph 15.8.3; el enlace a la llamada de SwiftUICore se basa en el volcado indicado, cuya versión de parche exacta queda sin confirmar.
+The relative order of callback and rules is confirmed in native AttributeGraph for macOS 15.8.3: `AttributeGraph-15.8.3-decompiled/misc/1b1a5cc84_AG_Subgraph_update.c`, function `AG::Subgraph::update` (`0x1b1a5cc84`), calls `Graph::call_update` when a callback is pending before checking state/flags and before initializing the subgraph and node traversal (C source, first executable lines after loading `Graph*`; see `sed -n '45,80p'`). The AttributeGraph 15.8.3 image is identified in `CONTINUACION-GPT-BLOQUE1.md:14-25` by UUID `B8871E2F-044F-31C5-944E-9655E0979E9A`. Taken together, the native path instantiates outputs, enters `AGSubgraphUpdate`, delivers the pending callback, and then evaluates rules. This ordering conclusion is direct for AttributeGraph 15.8.3; the link to the SwiftUICore call is based on the dump noted above, whose exact patch version remains unconfirmed.
 
-### Motor actual: tres repeticiones
+### Current engine: three repetitions
 
 Se ejecutó tres veces el filtro exacto desde `SwiftUICore`, reutilizando el binario ya compilado en el scratch de la auditoría anterior:
 
@@ -555,21 +555,21 @@ Se ejecutó tres veces el filtro exacto desde `SwiftUICore`, reutilizando el bin
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --skip-build --scratch-path /private/tmp/sagcore-block32-all --filter renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead
 ```
 
-Las tres terminaron con exit 1, de manera idéntica. Logs completos: `/private/tmp/sagcore-order-current-r1.log`, `r2.log` y `r3.log`. En cada corrida la línea 373 compara una expectativa con `ruleRun` antes de `updateCallback` contra el log observado `instantiateOutputs`, `updateCallback`, `ruleRun`, `readWeak`. No hubo variación entre repeticiones.
+All three exited with code 1 identically. Full logs: `/private/tmp/sagcore-order-current-r1.log`, `r2.log`, and `r3.log`. In each run, line 373 compares an expectation of `ruleRun` before `updateCallback` with the observed log `instantiateOutputs`, `updateCallback`, `ruleRun`, `readWeak`. Results did not vary between repetitions.
 
-El cambio que explica el orden actual está en `AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:382-384`: `Graph.update` llama a `flushUpdateCallbackIfReady()` al inicio, antes de entrar al recorrido de candidatos de las líneas 401-408. `git show 0c7b23d` confirma que se añadió en `0c7b23d`, el primer commit en el bisect anterior que hizo fallar este test; su padre `0992676` lo pasaba (`HALLAZGOS-VALUES.md:515-521`). El registro previo del bloque también informa que el drenaje nativo ocurre antes de seleccionar atributos (`CONTINUACION-GPT-BLOQUE1.md:33-42`).
+The change explaining the current order is in `AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:382-384`: `Graph.update` calls `flushUpdateCallbackIfReady()` at the beginning, before traversing candidates on lines 401-408. `git show 0c7b23d` confirms it was added in `0c7b23d`, the first commit in the earlier bisect where this test failed; its parent `0992676` passed (`HALLAZGOS-VALUES.md:515-521`). The earlier block report also says native drains the callback before selecting attributes (`CONTINUACION-GPT-BLOQUE1.md:33-42`).
 
 ### Conclusión
 
-**Conclusión (a), con el límite de versión señalado arriba:** la expectativa del test está desactualizada para el comportamiento nativo observado. El motor actual entrega el callback antes de evaluar reglas, que es el orden del `AG::Subgraph::update` nativo de macOS 15.8.3. No se afirma que el test sea innecesario para siempre: debe conservarse como prueba del bracket solo si su expectativa se actualiza o si una medición de SwiftUI real demuestra un orden distinto. Para cerrar específicamente la incertidumbre de versión faltaría extraer y verificar el UUID de SwiftUICore desde el shared cache de macOS 15.8.3; para reabrir la conclusión funcional haría falta una traza nativa de render que registre, en el mismo pase, callback y ejecución de regla.
+**Conclusion (a), subject to the version limitation above:** the test expectation is outdated relative to the observed native behavior. The current engine delivers the callback before evaluating rules, matching native `AG::Subgraph::update` on macOS 15.8.3. This does not mean the test is permanently unnecessary: it should be retained as a render-bracket test only if its expectation is updated or a real SwiftUI measurement shows a different order. To resolve the version uncertainty specifically, the SwiftUICore UUID would need to be extracted and verified from the macOS 15.8.3 shared cache. Reopening the behavioral conclusion would require a native render trace recording both callback and rule execution in the same pass.
 
 **Árbol de trabajo:** esta sección es la única edición de documentación de esta auditoría. No se modificaron código, pruebas ni commits.
 
-## 35. Expectativa del bracket de GraphHost y propuesta de comparación para @State
+## 35. GraphHost bracket expectation and proposed `@State` comparison
 
-### Tarea 1: expectativa actualizada
+### Task 1: updated expectation
 
-En `SwiftUICore/Tests/SAGCoreTests/GraphHostTests.swift`, test `renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`, se cambió solo la expectativa del log para poner `updateCallback` antes de `ruleRun`. El mensaje de la aserción ahora refleja que el callback se entrega antes de correr las reglas de salida, y un comentario cita `AG::Subgraph::update` y esta sección 34. No se cambió producción.
+In `SwiftUICore/Tests/SAGCoreTests/GraphHostTests.swift`, test `renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`, only the log expectation was changed to put `updateCallback` before `ruleRun`. The assertion message now states that the callback is delivered before output rules run, and a comment cites `AG::Subgraph::update` and this section 34. Production code was not changed.
 
 Comando ejecutado desde `SwiftUICore`:
 
@@ -578,42 +578,42 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disa
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --skip-build --scratch-path /private/tmp/sagcore-block32-all --filter renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead
 ```
 
-La primera corrida compiló y pasó; las dos repeticiones con `--skip-build` también pasaron: **3/3**, un test en una suite por corrida, cero fallos. Salidas completas: `/private/tmp/sagcore-order-fixed-r1.log`, `r2.log` y `r3.log`.
+The initial run built and passed; both repetitions with `--skip-build` also passed: **3/3**, one test in one suite per run, no failures. Full outputs: `/private/tmp/sagcore-order-fixed-r1.log`, `r2.log`, and `r3.log`.
 
-### Tarea 2: comparación aplicada y pruebas
+### Task 2: comparison change and tests
 
-La escritura que asigna el valor, incrementa la versión e invalida la señal está en `SwiftUICore/Sources/SAGCore/Views/StoredLocation.swift`. `applyWrite` ahora compara `_value` y el nuevo valor con `ComparisonOptions(mode: .equatableAlways).union(.copyOnWrite)` (raw `0x103`). Si son iguales, retorna `false` sin escribir ni incrementar versión; `StoredLocationWrite.apply` entonces no invalida la señal. Si son distintos, conserva la asignación, el incremento de versión y la invalidación.
+The write path that assigns the value, increments the version, and invalidates the signal is in `SwiftUICore/Sources/SAGCore/Views/StoredLocation.swift`. `applyWrite` now compares `_value` with the new value using `ComparisonOptions(mode: .equatableAlways).union(.copyOnWrite)` (raw `0x103`). If equal, it returns `false` without writing or incrementing the version; `StoredLocationWrite.apply` then does not invalidate the signal. If different, assignment, version increment, and invalidation are preserved.
 
-Inventario de llamadores: `rg -n '\\bapplyWrite\\(' SwiftUICore --glob '*.swift'` encontró una declaración y un único llamador, `StoredLocationWrite.apply`; ambos están actualizados. No aparecen otros llamadores en fuentes ni pruebas.
+Caller inventory: `rg -n '\\bapplyWrite\\(' SwiftUICore --glob '*.swift'` found one declaration and a single caller, `StoredLocationWrite.apply`; both are updated. No other callers appear in sources or tests.
 
-La prueba `StateWritePolicyTests.equalStateWritesDoNotReevaluateAndDifferentWritesDo` pasó. Abarca `Int`, `Double` `0.0 → -0.0`, `[Int]` con el mismo contenido y un tipo cuyo `==` propio considera iguales los valores 1 y 2; en los cuatro casos la escritura igual mantuvo una evaluación, y el control de valor distinto produjo la segunda evaluación. Salida completa: `/private/tmp/sagcore-state-policy-after.log`.
+Test `StateWritePolicyTests.equalStateWritesDoNotReevaluateAndDifferentWritesDo` passed. It covers `Int`, `Double` `0.0 → -0.0`, `[Int]` with equal contents, and a type whose custom `==` treats values 1 and 2 as equal. In all four cases, the equal write kept the evaluation count unchanged; the different-value control caused the second evaluation. Full output: `/private/tmp/sagcore-state-policy-after.log`.
 
-La suite completa, con `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-block32-all`, ejecutó 471 pruebas en 124 suites y terminó con 2 incidencias, ambas en la ya conocida `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation`: `nodeCount` fue 12 frente a 9 y `liveSubgraphCount` 6 frente a 3 (`/private/tmp/sagcore-all-after-state.log`). `StateWritePolicyTests` pasó y `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead` pasó. Frente a la corrida anterior (471 pruebas, 11 incidencias: 8 de la prueba nueva de State, 2 de DynamicContainer y 1 de GraphHost), quedan las mismas 2 incidencias de DynamicContainer: bajaron 9; no apareció un fallo nuevo.
+The full suite, run with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-block32-all`, ran 471 tests in 124 suites and ended with 2 issues, both in the known `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation`: `nodeCount` was 12 instead of 9 and `liveSubgraphCount` was 6 instead of 3 (`/private/tmp/sagcore-all-after-state.log`). `StateWritePolicyTests` passed, as did `GraphHostTests.renderTransactionBracketSeparatesUpdateOutputsFromWeakRootOutputRead`. Compared with the previous run (471 tests, 11 issues: 8 from the new State test, 2 from DynamicContainer, and 1 from GraphHost), the same 2 DynamicContainer issues remain: the count dropped by 9, and no new failure appeared.
 
-### Pasada fría pendiente de paridad
+### Cold pass still pending for parity
 
-La matriz nativa de `ESCENARIO-OBSERVABLE-STATE.md` registra para `[Int]` reconstruido con el mismo contenido `@State`: `ejecuta / salta / salta` en tres repeticiones; también documenta una pasada fría adicional para algunas representaciones iguales de arrays y Strings. La prueba actual del motor confirma que una escritura igual de `[1, 2]` no reevalúa desde su primera escritura. Por tanto, el comportamiento frío nativo de esos casos no queda reproducido por el cambio aplicado; la política se ajustó a los cuatro casos solicitados, pero esa diferencia queda abierta y debe medirse en un test dedicado antes de declarar paridad para colecciones.
+The native matrix in `ESCENARIO-OBSERVABLE-STATE.md` records `@State` behavior for a rebuilt `[Int]` with equal contents as `run / skip / skip` across three repetitions; it also documents an extra cold pass for some equal Array and String representations. The current engine test confirms that an equal write of `[1, 2]` does not reevaluate from the first write. Therefore, the applied change does not reproduce native cold behavior for these cases. The policy was adjusted for the four requested cases, but this difference remains open and must be measured in a dedicated test before claiming collection parity.
 
-No se modificó `SwiftAttributeGraph`, no se arreglaron las dos incidencias de DynamicContainer y no se hizo commit.
+`SwiftAttributeGraph` was not modified, the two DynamicContainer issues were not fixed, and no commit was made.
 
-## 36. Auditoría sitio por sitio de las 73 llamadas de comparación en SwiftUICore
+## 36. Site-by-site audit of SwiftUICore's 73 comparison calls
 
-### Método y criterio
+### Method and criteria
 
-Se volvió a contar `rg -n 'make(Input|Rule)\\(' SwiftUICore/Sources --glob '*.swift'`: **73 invocaciones**. Política efectiva: los argumentos omitidos usan `.viewValue` (`AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:465,717,729`); `.equatableUnlessPOD` usa el plan de vista para POD, `==` para no-POD Equatable y bytes como fallback (`AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValueComparator.swift:38-46`); `.viewValue` recorre el plan de vista (`ValueComparator.swift:48-49`). La columna “sitio nativo” identifica el equivalente funcional, no afirma que una función privada de Apple corresponda 1:1 a cada invocación.
+The search `rg -n 'make(Input|Rule)\(' SwiftUICore/Sources --glob '*.swift'` found **73 invocations**. Effective policy: omitted arguments use `.viewValue` (`AttributeGraph/Sources/SwiftAttributeGraph/Graph/Graph.swift:465,717,729`); `.equatableUnlessPOD` uses the view plan for POD, `==` for non-POD Equatable, and bytes as a fallback (`AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValueComparator.swift:38-46`); `.viewValue` traverses the view plan (`ValueComparator.swift:48-49`). The “native site” column identifies a functional equivalent; it does not claim that an Apple private function maps one-to-one to each invocation.
 
-Clasificación conservadora:
-- **Coincide (11):** invocaciones que producen valores de vista/contenido y usan `.viewValue`; solo coincide la política del sitio con los casos representativos medidos, no se generaliza a todos los tipos concretos.
-- **No coincide (15):** hay un caso medido que contradice la política al menos para el tipo/ciclo indicado. En las filas genéricas de vista es una incompatibilidad condicional del modo para los composites Equatable medidos, no una afirmación de que toda ejecución de ese wrapper diverja.
-- **Sin medir (47):** no hay una sonda del sitio/tipo concreto; se propone escenario en la última columna.
+Conservative classification:
+- **Matches (11):** invocations producing view/content values and using `.viewValue`; only the site policy matches representative measured cases, with no generalization to every concrete type.
+- **Does not match (15):** at least one measured case contradicts the policy for the listed type/cycle. For generic view rows, this is a conditional mode incompatibility for the measured Equatable composites, not a claim that every use of the wrapper diverges.
+- **Unmeasured (47):** no probe exists for the concrete site/type; a scenario is proposed in the final column.
 
-Las referencias de medición son `ESCENARIO-OBSERVABLE-STATE.md`, tabla inicial y ampliación R5; para `@State`, también §§26, 29 y 35 de este documento. **Inferido:** el efecto en body/reglas cuando una fila potencialmente discordante se usa con un tipo no probado.
+Measurement references are the initial table and R5 expansion in `ESCENARIO-OBSERVABLE-STATE.md`; for `@State`, also §§26, 29, and 35 of this document. **Inferred:** the effect on body/rules when a potentially mismatching row is used with an untested type.
 
-### Inventario de las 73 llamadas
+### Inventory of the 73 calls
 
-Abreviaturas de clasificación: **C** = coincide en los casos representativos medidos; **N** = no coincide para el caso medido señalado; **M** = sin medir. Sonda propuesta por fila: **V** (vista/composite), **E** (environment), **S** (State frío), **D** (DisplayList), **L** (layout), **P** (preferences), **H** (host internals).
+Classification abbreviations: **C** = matches in representative measured cases; **N** = does not match the cited measured case; **M** = unmeasured. Proposed probe by row: **V** (view/composite), **E** (environment), **S** (cold State), **D** (DisplayList), **L** (layout), **P** (preferences), **H** (host internals).
 
-| # | Archivo:línea | Qué crea | Política actual | Sitio nativo | Resultado / evidencia o escenario |
+| # | File:line | What it creates | Current policy | Native site | Result / evidence or scenario |
 |---:|---|---|---|---|---|
 | 1 | `Views/ForEach.swift:45` | Input de vista hija | `.viewValue` (default) | `viewValue` | C — tabla inicial, casos `viewValue`; V |
 | 2 | `Views/ConditionalContent.swift:31` | Input de rama verdadera | `.viewValue` (default) | `viewValue` | C — tabla inicial; V |
@@ -689,9 +689,9 @@ Abreviaturas de clasificación: **C** = coincide en los casos representativos me
 | 72 | `Layout/LazyHStack.swift:33` | Regla de contenido de `LazyHStack` | `.viewValue` (default) | `viewValue` / contenido de vista | C — solo categoría representativa medida; V |
 | 73 | `Layout/LazyHStack.swift:45` | `LayoutComputer` | `.viewValue` (default) | Otro: layout | M — L |
 
-### No coincidencias prioritarias y efecto observable
+### Priority mismatches and observable effects
 
-Hay **15** filas no coincidentes según el criterio acotado arriba; se enumeran las diez prioritarias y se agrupan las equivalentes restantes:
+There are **15** mismatching rows under the scoped criteria above; the ten highest-priority rows are listed, with equivalent remaining rows grouped below:
 
 1. `State.swift:41`: la pasada fría de array puede ejecutar `body` una vez de más en nativo; el motor la suprime desde el primer write igual (§35). Evidencia directa de tabla inicial de `ESCENARIO-OBSERVABLE-STATE.md`.
 2. `GraphHost.swift:77`: environment raíz, diferencia fría posible al propagar un valor igual; el efecto visible sería una actualización omitida o extra en `body` (la dirección exacta requiere el escenario E).
@@ -706,9 +706,9 @@ Hay **15** filas no coincidentes según el criterio acotado arriba; se enumeran 
 
 También quedan bajo la misma incompatibilidad condicional `TupleView.swift:222,226,242`, `View.swift:136/138` y `HStack.swift:75`. La evidencia R5 demuestra que los modos pueden diferir para el composite medido, pero no demuestra por sí sola una regresión en cada vista concreta; eso requiere V.
 
-### Escenarios mínimos para las 47 filas sin medir y para confirmar las diferencias
+### Minimal scenarios for the 47 unmeasured rows and to confirm mismatches
 
-Formato común, siguiendo `ESCENARIO-OBSERVABLE-STATE.md`: vista mínima aislada, contador de `body`/evaluaciones, tres reemplazos en el mismo proceso (frío/caliente/caliente), control con cambio real, misma transacción y salida `evals=`; ejecutar el mismo fixture en SwiftUI 15.8.3 y en el host core, sin mezclar otros estados ni animaciones.
+Common format, following `ESCENARIO-OBSERVABLE-STATE.md`: an isolated minimal view, `body`/evaluation counter, three replacements in one process (cold/warm/warm), a real-change control, the same transaction, and `evals=` output; run the same fixture in SwiftUI 15.8.3 and the core host, without mixing other state or animations.
 
 - **V — valores de vista y wrappers:** para cada familia de filas 4, 7, 12–18, 28, 43 y 53, usar una vista simple que almacene `Double` (`+0 → -0`), `Array` reconstruido igual, String largo con otro buffer y `Equatable` composite del R5; contar body al cruzar ForEach/condicional/AnyView/tupla/Optional/HStack/raíz. Esto confirma o descarta las 12 no coincidencias genéricas y cubre las filas 1–3 y 34,44,46,50,51,56,67,72.
 - **S — pasada fría de State:** repetir exactamente `[Int]` reconstruido, String largo y los cuatro casos de `StateWritePolicyTests`; separar primer reemplazo de dos calientes y comparar conteos nativos/core. Cubre fila 5 y refina §35.
@@ -720,7 +720,7 @@ Formato común, siguiendo `ESCENARIO-OBSERVABLE-STATE.md`: vista mínima aislada
 
 El recuento de filas del inventario da **11 coincide, 15 no coincide y 47 sin medir**. Los escenarios son propuestas; no se ejecutaron sondas, pruebas ni cambios de política en este bloque.
 
-## 37. Mediciones observables de wrappers y host/environment
+## 37. Observable measurements of wrappers and host/environment
 
 Se midieron las familias prioritarias solicitadas con una copia temporal del arnés `tools/parity-AttributeGraph/Compare` en `/private/tmp/ag-priority-compare`. Se usó `NSHostingView` de SwiftUI nativo y contador de `body`; cada repetición creó un host nuevo y efectuó una escritura (tres hosts en frío/caliente/caliente a nivel de tipo/proceso). Se lanzó un proceso nuevo para cada familia/payload. La variante `environment-after-direct` midió primero el sitio directo y luego environment en el mismo proceso, también con hosts nuevos. No se ejecutó ni modificó el motor.
 
@@ -752,7 +752,7 @@ Conteos de `body` por escritura:
 
 `1/0/0` significa que el body se ejecutó en la primera actualización y se suprimió en las dos siguientes. En los modificadores estándar, `padding` se cambió de 1 a 2 al mismo tiempo que el payload, por lo que no se aisló el efecto de su parámetro. En el modificador personalizado, su contador propio permaneció en cero; solo se midió el body del hijo.
 
-### Lectura frente al inventario de §36
+### Reading these results against the §36 inventory
 
 - **Refina, no confirma universalmente, las filas `TupleView.swift:68, 192, 203, 206, 219, 222, 226, 242`:** el `TupleView` de dos elementos coincidió con el control directo en los tres payloads. Se reduce la prioridad de estas filas para esos casos; otras aridades/caminos siguen sin medir.
 - **Sostiene una discrepancia observable candidata para `AnyView.swift:41`:** para Array y `MixedEq` el hijo no ejecutó body en la primera actualización dentro de `AnyView`, mientras que el control directo y `TupleView` sí lo ejecutaron. Para cero de signo los tres ejecutaron siempre. No se comparó aquí el motor local; el efecto divergente está observado en SwiftUI nativo entre esas construcciones y requiere repetir el fixture en el core para clasificar su paridad.
@@ -760,13 +760,13 @@ Conteos de `body` por escritura:
 - **`GraphHost.rootView`:** se observó 1/0/0 en los tres payloads. Como reemplazar la raíz incluye trabajo de host/reconstrucción, esta medición no identifica cuál política de comparación produce el conteo; fila 43 queda sin conclusión de política.
 - **Environment (`GraphHost`):** en proceso aislado se observó 1/0/0 en los tres tipos; al ejecutar antes el sitio `viewValue`, el primer environment de Array pasó a 0/0/0. Es evidencia directa de sensibilidad a orden/calientamiento del proceso, consistente con el orden del arnés anterior (`viewValue` antes de `environment`), pero no identifica la comparación interna ni permite asignar una discrepancia fija a las filas 27/37.
 
-### Siguiente medición
+### Next measurement
 
 Prioridad 1: duplicar el mismo fixture en el host local para `AnyView` con Array y `MixedEq`, conservando exactamente el orden frío/caliente y el mismo proceso; registrar conteos del padre y del hijo por separado. Prioridad 2: aislar el setter de raíz de `GraphHost` y el input de environment con instrumentación de cada lado (escritura igual/distinta, primer acceso frío y dos calientes, procesos frescos y calentados). Para cerrar tuplas/modificadores, repetir con aridades de tupla representativas y contadores propios del modificador/layout, cambiando un solo campo cada vez. Estos escenarios son propuestas; no se ejecutaron comparaciones core en este bloque.
 
 Los logs completos por caso permanecen en `/private/tmp/ag-priority-compare/{direct,tuple,anyview,modifier,overlay,background,padding,root,environment}*.log`; `environment-after-direct*.log` registra el control de orden. No se tocaron archivos de producción, no se ejecutaron suites y no se hizo commit.
 
-## 38. Reejecución completa del fuzzer sobre 4d4a7e8
+## 38. Full fuzzer rerun at 4d4a7e8
 
 Se reconstruyeron los fixtures nativo y motor desde `4d4a7e8b2c15332007e415b97c1f8928ee7f984c` y se ejecutó la campaña completa conservada de `GraphContinuationProbe`. Entorno registrado por `metadata-{debug,release}.json`: macOS 15.8.3 (24H241), arm64, Xcode 26.2 SDK, Swift 6.2.4. Cada fase de 40 operaciones cubre dos rangos (0 y 200000), 5000 semillas por rango, y ejecuta cada semilla en procesos aislados: 70.000 pares por configuración. El perfil largo cubre DEFAULT, 80 operaciones, rango 0, 10.000 semillas: 10.000 pares por configuración.
 
@@ -799,51 +799,51 @@ python3 tools/GraphContinuationProbe/compare.py --native /private/tmp/ag-fuzzer-
 
 Los logs, `summary.json`, binarios y metadatos se conservaron bajo `/private/tmp/ag-fuzzer-4d4a7e8/`. No se ejecutó `control_differences.py`; por ello esta campaña establece diferencias actuales frente al nativo, pero no clasifica cuáles son regresiones nuevas respecto a una base previa.
 
-## 39. Modelo inicial de la pasada fría en escrituras de `@State`
+## 39. Initial model of the cold pass for `@State` writes
 
-La sonda nativa `/private/tmp/ag-state-repeat` se ejecutó seis veces: tres procesos con `array` y tres con `string`. Comando: `/private/tmp/ag-state-repeat array` y `/private/tmp/ag-state-repeat string`. En macOS 15.8.3 (24H241), arm64, las seis salidas fueron `body deltas: [1, 0, 0]`: la primera escritura igual de Array/String reconstruido ejecuta una pasada adicional; las dos siguientes no. La sección 26 documenta que el setter de `StoredLocationBase` llama a `compareValues` con opciones `0x103` y que el bit `fetchLayoutsSynchronously` (`0x200`) está ausente.
+The native probe `/private/tmp/ag-state-repeat` was run six times: three processes with `array` and three with `string`. Commands: `/private/tmp/ag-state-repeat array` and `/private/tmp/ag-state-repeat string`. On macOS 15.8.3 (24H241), arm64, all six runs reported `body deltas: [1, 0, 0]`: the first equal write of a rebuilt Array/String causes one extra pass; the next two do not. Section 26 documents that `StoredLocationBase`'s setter calls `compareValues` with options `0x103` and that `fetchLayoutsSynchronously` (`0x200`) is not set.
 
-En el binario de AttributeGraph 15.8.3, el desensamblado de `LayoutDescriptor::fetch` (`0x1b1a62c20`) consulta el flag de fetch síncrono y, cuando no hay descriptor listo ni se solicita sincronía, toma la ruta de preparación asíncrona y devuelve sin descriptor; `LayoutDescriptor::compare` (`0x1b1a60dfc`) envía el caso de descriptor nulo a `compare_bytes_top_level` (`0x1b1a60f28`). Comando de lectura: `xcrun llvm-objdump --macho --disassemble --symbolize-operands --no-show-raw-insn tools/parity-AttributeGraph/macos-15.8.3-binario/AttributeGraph`, filtrado por `LayoutDescriptor::fetch` y `LayoutDescriptor::compare`. Esto respalda el fallback por bytes. Vincular esa ruta al primer write observado es una inferencia sustentada por la llamada de `StoredLocationBase.set` a `compareValues` con `0x103`, no una captura dinámica del descriptor en ese instante.
+In the AttributeGraph 15.8.3 binary, disassembly of `LayoutDescriptor::fetch` (`0x1b1a62c20`) checks the synchronous-fetch flag. When no descriptor is ready and synchronous fetching is not requested, it takes the asynchronous preparation path and returns without a descriptor; `LayoutDescriptor::compare` (`0x1b1a60dfc`) sends the null-descriptor case to `compare_bytes_top_level` (`0x1b1a60f28`). Read command: `xcrun llvm-objdump --macho --disassemble --symbolize-operands --no-show-raw-insn tools/parity-AttributeGraph/macos-15.8.3-binario/AttributeGraph`, filtered for `LayoutDescriptor::fetch` and `LayoutDescriptor::compare`. This supports the byte-comparison fallback. Linking that path to the first observed write is an inference based on `StoredLocationBase.set` calling `compareValues` with `0x103`, not a dynamic capture of the descriptor at that instant.
 
-Se añadió primero `CompareValuesTests.stateComparisonFallsBackToBytesUntilLayoutIsReady`. Antes de la implementación, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-red --filter CompareValuesTests/stateComparisonFallsBackToBytesUntilLayoutIsReady` falló en la primera aserción: la comparación del motor devolvió `true` donde la prueba esperaba el fallback frío por bytes. El cambio introduce `ComparisonLayoutCache` y limita el fallback a comparaciones no-POD de modo 3 con `copyOnWrite`; la primera consulta sin bit síncrono compara bytes y registra el tipo como listo para consultas posteriores. Con `fetchLayoutsSynchronously` (`0x200`) la primera consulta usa directamente `==`. Las rutas `.bitwise` y `Attribute(value:)` no se modificaron.
+`CompareValuesTests.stateComparisonFallsBackToBytesUntilLayoutIsReady` was added first. Before implementation, `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-red --filter CompareValuesTests/stateComparisonFallsBackToBytesUntilLayoutIsReady` failed at its first assertion: the engine returned `true` where the test expected a cold byte-comparison fallback. The change adds `ComparisonLayoutCache` and limits the fallback to non-POD mode-3 comparisons with `copyOnWrite`; the first query without the synchronous bit compares bytes and marks the type ready for later queries. With `fetchLayoutsSynchronously` (`0x200`), the first query uses `==` directly. The `.bitwise` and `Attribute(value:)` paths were unchanged.
 
-Verificación tras el cambio:
+Verification after the change:
 
-- AttributeGraph: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-green --filter CompareValuesTests` — **8 pruebas pasan**.
-- AttributeGraph Release: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test -c release --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-release --filter CompareValuesTests` — **8 pruebas pasan**.
-- AttributeGraph completa: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-full` — **897 pruebas en 146 suites pasan**.
-- SwiftUICore: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-cold-layout-full` — **471 pruebas en 124 suites; quedan 2 incidencias conocidas** en `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` (`nodeCount` 12 vs 9 y `liveSubgraphCount` 6 vs 3). `StateWritePolicyTests` pasó; tolera que Array/String lleguen fríos o ya precalentados.
-- SwiftUICore Release: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test -c release --disable-sandbox --scratch-path /private/tmp/sagcore-state-cold-release --filter StateWritePolicyTests` — **1 prueba pasa**. La misma prueba también pasa en Debug con `/private/tmp/sagcore-state-cold-hot-v2`.
+- AttributeGraph: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-green --filter CompareValuesTests` — **8 tests passed**.
+- AttributeGraph Release: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test -c release --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-release --filter CompareValuesTests` — **8 tests passed**.
+- Full AttributeGraph suite: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/ag-cold-layout-full` — **897 tests across 146 suites passed**.
+- SwiftUICore: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test --disable-sandbox --scratch-path /private/tmp/sagcore-cold-layout-full` — **471 tests across 124 suites; 2 known issues remain** in `DynamicContainerTests.step3DeferredRemovalReinsertionFinishRemovalDestroyParentObserverAndRuleEvaluation` (`nodeCount` 12 vs. 9 and `liveSubgraphCount` 6 vs. 3). `StateWritePolicyTests` passed and allows Array/String to be cold or already warm.
+- SwiftUICore Release: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift test -c release --disable-sandbox --scratch-path /private/tmp/sagcore-state-cold-release --filter StateWritePolicyTests` — **1 test passed**. The same test also passed in Debug with `/private/tmp/sagcore-state-cold-hot-v2`.
 
-**Alcance y límite:** este código no construye descriptors en segundo plano; modela de forma determinista la observación fría/caliente usando un miss por tipo y posteriores hits. El test de core permite que Array/String ya estén calientes al empezar, porque el orden de las pruebas puede precalentar un tipo global. No integra todavía el calentamiento compartido desde todas las políticas (`viewValue`, environment y otros comparadores), ni demuestra que todos los tipos no-POD tengan el mismo patrón. Por tanto, esto es un modelo inicial de la ruta `@State` `0x103`, no una reproducción completa del caché nativo. La combinación de `@State` con calentamiento previo desde otro sitio sigue pendiente de una prueba y de integrar el estado de readiness en los demás caminos si la evidencia lo exige.
+**Scope and limitation:** this code does not build descriptors in the background; it deterministically models the observed cold/warm behavior with one miss per type followed by hits. The core test allows Array/String to already be warm at the start because test order can prewarm a global type. It does not yet integrate shared warming across all policies (`viewValue`, environment, and other comparators), nor show that all non-POD types follow the same pattern. This is therefore an initial model of the `@State` `0x103` path, not a complete reproduction of the native cache. Combining `@State` with prewarming from another site still needs a test and, if supported by evidence, readiness integration across the other paths.
 
-## 40. Precalentamiento cruzado entre `viewValue`, environment y `@State`
+## 40. Cross-warming between `viewValue`, environment, and `@State`
 
-Se amplió únicamente la copia temporal del arnés en `/private/tmp/ag-priority-compare/Sources/Compare/main.swift` con ejecuciones de tres hosts en este orden: control `@State`, vista directa (`viewValue`) y después `@State`, y environment y después `@State`. Se usó `[Int]` reconstruido igual; cada fila se ejecutó en un proceso nuevo para separar las cachés.
+Only the temporary harness copy at `/private/tmp/ag-priority-compare/Sources/Compare/main.swift` was extended, running three hosts in this order: `@State` control, direct view (`viewValue`) followed by `@State`, then environment followed by `@State`. A rebuilt `[Int]` with equal contents was used; each row ran in a fresh process to isolate caches.
 
-**AttributeGraph de Apple, macOS 15.8.3 (24H241), arm64:**
+**Apple AttributeGraph, macOS 15.8.3 (24H241), arm64:**
 
-| Orden | Conteo de `body` tras las escrituras iguales |
+| Order | `body` count after equal writes |
 |---|---|
-| `@State` aislado | `1/0/0` |
-| vista directa → `@State` | vista `1/0/0`; `@State` `1/0/0` |
+| Isolated `@State` | `1/0/0` |
+| Direct view → `@State` | view `1/0/0`; `@State` `1/0/0` |
 | environment → `@State` | environment `1/0/0`; `@State` `0/0/0` |
 
-Comandos: `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state array`, `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state-after-direct array` y `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state-after-environment array`. Logs: `/private/tmp/ag-priority-compare/state-cross-{state,direct,environment}-array.log`. La observación muestra que la vista directa no precalienta el camino medido de `@State`, mientras que environment sí lo hace para este payload.
+Commands: `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state array`, `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state-after-direct array`, and `/private/tmp/ag-priority-compare/scratch/arm64-apple-macosx/release/Compare state-after-environment array`. Logs: `/private/tmp/ag-priority-compare/state-cross-{state,direct,environment}-array.log`. The observation shows that a direct view does not prewarm the measured `@State` path, while environment does for this payload.
 
-**Motor actual:** una sonda ejecutable temporal en `/private/tmp/ag-cross-policy-probe` precalentó primero un input con `.viewValue` o `.environment`, y luego consultó `compareValues(..., options: 0x103)` dos veces para el mismo tipo. Comando: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift run -c release --disable-sandbox --package-path /private/tmp/ag-cross-policy-probe --scratch-path /private/tmp/ag-cross-policy-probe/scratch`. Salida: `after viewValue: false true` y `after environment: false true`. Es decir, ninguno de esos dos comparadores marca como lista la caché que usa después la ruta `@State`; la primera comparación de `0x103` sigue cayendo a bytes.
+**Current engine:** a temporary executable probe at `/private/tmp/ag-cross-policy-probe` first prewarmed an input using `.viewValue` or `.environment`, then called `compareValues(..., options: 0x103)` twice for the same type. Command: `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swift run -c release --disable-sandbox --package-path /private/tmp/ag-cross-policy-probe --scratch-path /private/tmp/ag-cross-policy-probe/scratch`. Output: `after viewValue: false true` and `after environment: false true`. Neither comparator marks the cache used later by `@State` as ready; the first `0x103` comparison still falls back to bytes.
 
-La inspección del código explica el resultado: `ComparisonLayoutCache` sólo se consulta en `compareValues(_:_:options:)` para modo 3 con `.copyOnWrite`; `ValueComparator.make(.viewValue)` usa un plan y `.environment` usa `bitwiseEqual || byState`, sin consultar esa caché. Por ello, el modelo actual coincide con el nativo en `viewValue → @State` para Array, pero diverge en `environment → @State`: el motor conservaría la pasada fría `1/0/0`, mientras el nativo midió `0/0/0` en `@State` después de environment. Esta última cuenta del motor se deduce de la prueba de la caché (`false true`) y de `StoredLocation.applyWrite`; no se ejecutó un host SwiftUICore completo en esta sonda.
+Code inspection explains the result: `ComparisonLayoutCache` is consulted only by `compareValues(_:_:options:)` for mode 3 with `.copyOnWrite`; `ValueComparator.make(.viewValue)` uses a plan, and `.environment` uses `bitwiseEqual || byState` without consulting that cache. Thus, the current model matches native for Array in `viewValue → @State`, but differs for `environment → @State`: the engine would retain the cold `1/0/0` pass, while native measured `0/0/0` for `@State` after environment. This engine count is inferred from the cache probe (`false true`) and `StoredLocation.applyWrite`; this probe did not run a complete SwiftUICore host.
 
-**Siguiente corrección a probar, todavía no aplicada:** integrar el precalentamiento del camino environment con la misma disponibilidad por tipo que consulta `@State`, conservando la pasada fría que el propio environment muestra cuando empieza sin calentar. No se debe extender ese calentamiento a `.viewValue` para Array, porque la medición nativa `vista directa → @State` mantuvo fría la escritura de `@State`. No se modificó código de producción ni se ejecutaron suites en este bloque.
+**Next correction to test, not yet applied:** integrate environment-path prewarming with the same per-type readiness queried by `@State`, while preserving the cold pass environment itself shows when starting cold. This warming should not be extended to `.viewValue` for Array, because native measurement of `direct view → @State` kept the `@State` write cold. No production code was changed and no suites were run in this block.
 
-## 41. Actualización de environment inicia el calentamiento asíncrono de `@State<[Int]>`
+## 41. Environment update starts asynchronous warming for `@State<[Int]>`
 
-Se comparó en binarios nativos de macOS 15.8.3 (arm64) la variante `env-update` con `env-no-update`. Ambas usan el mismo montaje de `RootEnvUpdate`, `EnvReader` y `StateReader`, la misma espera inicial y el mismo layout; `env-no-update` mantiene `gen = 0` y no modifica `EnvironmentValues`. La variante `env-update` cambia el environment antes de escribir en `@State`. La sonda y el ejecutor temporales están en `/Users/erhusoft/.gemini/antigravity/brain/6ba3526e-4514-427c-9e72-61decd9ddad8/scratch/env_state_probe2.swift` y `run_ab_randomized.py`.
+Native macOS 15.8.3 (arm64) binaries were used to compare the `env-update` and `env-no-update` variants. Both use the same `RootEnvUpdate`, `EnvReader`, and `StateReader` setup, initial wait, and layout; `env-no-update` keeps `gen = 0` and does not change `EnvironmentValues`. `env-update` changes the environment before writing to `@State`. The temporary probe and runner are at `/Users/erhusoft/.gemini/antigravity/brain/6ba3526e-4514-427c-9e72-61decd9ddad8/scratch/env_state_probe2.swift` and `run_ab_randomized.py`.
 
-La matriz sin LLDB ejecutó 100 procesos nuevos por cada combinación de variante y pausa: `python3 run_ab_randomized.py` (1200 procesos en total, orden aleatorizado, semilla 42). La sonda se compiló con `swiftc -O env_state_probe2.swift -o env_state_probe2 -framework SwiftUI -framework AppKit`. Las pausas de 0,25 a 2 ms se implementan convirtiendo milisegundos a microsegundos y llamando `usleep`; 0 ms no llama a `usleep`. Los controles extremos `no-parent-array` y `with-parent-array` tuvieron cinco procesos nuevos cada uno. También se hizo un control separado bajo LLDB, dos procesos nuevos por variante a 0 ms; esos conteos no se mezclan con la matriz sin depurador.
+The matrix without LLDB ran 100 fresh processes for each variant/pause combination: `python3 run_ab_randomized.py` (1,200 processes total, randomized order, seed 42). The probe was compiled with `swiftc -O env_state_probe2.swift -o env_state_probe2 -framework SwiftUI -framework AppKit`. Pauses from 0.25 to 2 ms are implemented by converting milliseconds to microseconds and calling `usleep`; at 0 ms, `usleep` is not called. The `no-parent-array` and `with-parent-array` edge controls each ran in five fresh processes. A separate LLDB control also ran two fresh processes per variant at 0 ms; those counts are not mixed with the non-debugger matrix.
 
-En la matriz sin LLDB, `STATE_COUNTS[0]` es un **indicador indirecto** de la primera comparación fría: `1` indica que el body de estado se ejecutó en la primera escritura; `0` indica que no se ejecutó. El descriptor no se leyó directamente en estos procesos.
+In the matrix without LLDB, `STATE_COUNTS[0]` is an **indirect indicator** of the first cold comparison: `1` means the state body ran on the first write; `0` means it did not. The descriptor was not read directly in these processes.
 
 | Pausa | `env-update`: frío indirecto | `env-update`: caliente indirecto | `env-no-update`: frío indirecto | `env-no-update`: caliente indirecto |
 |---:|---:|---:|---:|---:|
@@ -854,37 +854,37 @@ En la matriz sin LLDB, `STATE_COUNTS[0]` es un **indicador indirecto** de la pri
 | 1 ms | 0/100 (0%) | 100/100 (100%) | 100/100 (100%) | 0/100 (0%) |
 | 2 ms | 0/100 (0%) | 100/100 (100%) | 100/100 (100%) | 0/100 (0%) |
 
-`ENV_BODY` fue 1 en 100/100 procesos `env-update` y 0 en 100/100 `env-no-update`; todos terminaron con código 0. En controles extremos, `no-parent-array` fue frío en 5/5 (`STATE_COUNTS=[1,0,0]`) y `with-parent-array` caliente en 5/5 (`[0,0,0]`), consistente con el calentamiento síncrono por el recorrido de layout observado en §40.
+`ENV_BODY` was 1 in 100/100 `env-update` processes and 0 in 100/100 `env-no-update` processes; all exited with code 0. In edge controls, `no-parent-array` was cold in 5/5 (`STATE_COUNTS=[1,0,0]`) and `with-parent-array` was warm in 5/5 (`[0,0,0]`), consistent with the synchronous warming from layout traversal observed in §40.
 
-### Evidencia dinámica bajo LLDB
+### Dynamic evidence under LLDB
 
-En los dos procesos `env-update`, `EnvironmentBox.update` (`0x1e7694e80`) llamó a `_AGCompareValues` con `x2=0x20fe883a8` y `w3=0x103`; `TypeDescriptorCache::fetch` (`0x1b1a62c90`) consultó `key=0x20fe883ab`, `HeapMode=0`, y devolvió `desc=0` (miss que deja la entrada pendiente). La primera escritura de `@State` consultó esa misma clave y todavía encontró `desc=0` bajo la sobrecarga del depurador. En los dos procesos `env-no-update` no hubo fetch previo desde `EnvironmentBox.update`; `@State` hizo su propio miss. LLDB confirma el origen de la solicitud, pero altera el tiempo de la cola, por lo que sus resultados temporales no representan la matriz nativa sin depurador.
+In both `env-update` processes, `EnvironmentBox.update` (`0x1e7694e80`) called `_AGCompareValues` with `x2=0x20fe883a8` and `w3=0x103`; `TypeDescriptorCache::fetch` (`0x1b1a62c90`) queried `key=0x20fe883ab`, `HeapMode=0`, and returned `desc=0` (a miss that leaves the entry pending). The first `@State` write queried the same key and still found `desc=0` under debugger overhead. In both `env-no-update` processes, there was no prior fetch from `EnvironmentBox.update`; `@State` made its own miss. LLDB confirms the request origin, but changes queue timing, so its timing results do not represent the native matrix without a debugger.
 
-### Conclusión y alcance
+### Conclusion and scope
 
-Para este fixture de `[Int]`, la actualización real de environment inicia la preparación asíncrona del descriptor compartido que luego consulta `@State`. Sin actualización, dejar pasar el mismo intervalo no calentó el tipo en 600/600 procesos. Con actualización, el indicador de `@State` fue caliente en 500/500 procesos para pausas de 0,25–2 ms; a 0 ms hubo una carrera observable, con 36/100 frías y 64/100 calientes. Esto respalda que el resultado depende de cuándo termina `TypeDescriptorCache::drain_queue`.
+For this `[Int]` fixture, a real environment update starts asynchronous preparation of the shared descriptor later queried by `@State`. Without an update, waiting the same interval did not warm the type in 600/600 processes. With an update, the `@State` indicator was warm in 500/500 processes for pauses of 0.25–2 ms; at 0 ms, a race was observed: 36/100 cold and 64/100 warm. This supports the result depending on when `TypeDescriptorCache::drain_queue` finishes.
 
-La causa dinámica de la solicitud queda respaldada por el backtrace LLDB de `EnvironmentBox.update` hacia el fetch. En los procesos sin LLDB, frío/caliente se infirió del contador de `body`; las tasas son las observadas en 100 repeticiones por celda en esa máquina y no establecen un límite universal de tiempo. El hallazgo se limita a `[Int]` y a esta ruta de environment; no se midieron otros tipos. No se modificaron archivos del motor ni se ejecutaron suites.
+The dynamic origin of the request is supported by the LLDB backtrace from `EnvironmentBox.update` to the fetch. In runs without LLDB, cold/warm status was inferred from the `body` counter; rates reflect 100 repetitions per cell on that machine and do not establish a universal timing threshold. This finding is limited to `[Int]` and this environment path; other types were not measured. No engine files were changed and no suites were run.
 
-## 42. Diagnóstico de las 47 semillas divergentes de `VALUES` (2026-12-01)
+## 42. Diagnosis of the 47 divergent `VALUES` seeds (2026-12-01)
 
-Sobre el estado post Bloques A+B+C (`AttributeGraph` `gpt/continuacion` `4d4a7e8` + cambios locales), las 46 diferencias de `VALUES` en Debug y 14 en Release del reporte `/private/tmp/ag-fuzzer-abc/` corresponden a **47 semillas únicas**, todas `counter_only` en `val_rd` (`final_val_same = true`), **24 de `Double`** (`0.0/-0.0` en 20 y `nan/nan` en 4: `3016, 3866, 203590, 204173`) y **23 de `[Int]`** (`[1,2]` o `[1,2,3]`), todas sobre entradas creadas con `Attribute(value:)`.
+On the post-blocks A+B+C state (`AttributeGraph` `gpt/continuacion` `4d4a7e8` plus local changes), the 46 `VALUES` differences in Debug and 14 in Release from `/private/tmp/ag-fuzzer-abc/` represent **47 unique seeds**. All are `counter_only` in `val_rd` (`final_val_same = true`): **24 are `Double`** (`0.0/-0.0` in 20 and `nan/nan` in 4: `3016, 3866, 203590, 204173`) and **23 are `[Int]`** (`[1,2]` or `[1,2,3]`). All use inputs created with `Attribute(value:)`.
 
-- **Repetición aislada (`FUZZ_COUNT=1`):** Debug `44/47`, Release `19/47` (variación entre corridas en procesos nuevos).
-- **Bloques históricos (`FUZZ_COUNT=250`, 26 bloques en `/tmp/verify_values/results_ac.json`):** Debug **`47/47`** (todas persisten), Release **`28/47`** (**24/24 `Double`** + **4/23 `[Int]`**: `1164, 2231, 2359, 4447`; las otras 19 de `[Int]` coinciden en Release `-O` porque los literales repetidos de `GraphFuzzerExt.swift:424` comparten buffer inmortal).
-- **Sonda externa de precalentamiento (`/tmp/verify_values/prewarm_probe`, nativo `AttributeGraph` 15.8.3, sin editar `GraphContinuationProbe`):**
-  - `cold-dbl`: `0.0 → -0.0` da `ec=2`; `warm-same-dbl-0x103` (`compareValues(..., 0x103)` + 50 ms): `0.0 → -0.0` da `ec=1` y `nan → nan` suma `+1`; `warm-other-arr-test-dbl`: `ec=2`.
-  - `cold-arr`: `[1,2]` fresco da `ec=2`; `warm-same-arr-0x103`: `ec=1`; `warm-other-dbl-test-arr`: `ec=2`.
-- **Reclasificación:** `Attribute(value:)` nativo (`External<T>`, `0x80000103`) no es `.bitwise` permanente como se modeló en `4d4a7e8`; compara por bytes solo en frío y transiciona a `Equatable.==` en caliente. Las 47 divergencias de `VALUES` son **0 diferencias del algoritmo del grafo** y ocurren exactamente cuando el descriptor nativo se calienta mientras el motor mantiene `.bitwise`. No se modificó código de producción, pruebas ni corpus.
+- **Isolated rerun (`FUZZ_COUNT=1`):** Debug `44/47`, Release `19/47` (results vary across fresh processes).
+- **Historical blocks (`FUZZ_COUNT=250`, 26 blocks in `/tmp/verify_values/results_ac.json`):** Debug **`47/47`** (all persist); Release **`28/47`** (**24/24 `Double`** plus **4/23 `[Int]`**: `1164, 2231, 2359, 4447`; the other 19 `[Int]` cases match in Release `-O` because repeated literals in `GraphFuzzerExt.swift:424` share an immortal buffer).
+- **External prewarm probe (`/tmp/verify_values/prewarm_probe`, native AttributeGraph 15.8.3, without editing `GraphContinuationProbe`):**
+  - `cold-dbl`: `0.0 → -0.0` gives `ec=2`; `warm-same-dbl-0x103` (`compareValues(..., 0x103)` plus 50 ms): `0.0 → -0.0` gives `ec=1`, and `nan → nan` adds `+1`; `warm-other-arr-test-dbl`: `ec=2`.
+  - `cold-arr`: fresh `[1,2]` gives `ec=2`; `warm-same-arr-0x103`: `ec=1`; `warm-other-dbl-test-arr`: `ec=2`.
+- **Reclassification:** native `Attribute(value:)` (`External<T>`, `0x80000103`) is not permanently `.bitwise`, as modeled in `4d4a7e8`; it compares by bytes when cold and switches to `Equatable.==` when warm. The 47 `VALUES` divergences are **not graph-algorithm differences**; they occur exactly when the native descriptor warms while the engine remains `.bitwise`. No production code, tests, or corpus were modified.
 
-## 43. `Attribute(value:)` vuelve a `equatableAlways` tras la matriz de VALUES (2026-12-01)
+## 43. `Attribute(value:)` returns to `equatableAlways` after the VALUES matrix (2026-12-01)
 
-La sección 42 identifica que las 47 divergencias de contador se explican por mantener `.bitwise` permanente en el motor mientras el nativo transiciona de bytes en frío a `Equatable.==` al quedar listo el descriptor. Para decidir la política se probó en una copia temporal de `AttributeGraph` el cambio aislado de `.bitwise` a `.equatableAlways` en `Attribute(value:)`.
+Section 42 identifies the 47 counter divergences as a consequence of keeping the engine permanently `.bitwise` while native transitions from byte comparison when cold to `Equatable.==` once the descriptor is ready. To choose the policy, the isolated change from `.bitwise` to `.equatableAlways` for `Attribute(value:)` was tested in a temporary copy of `AttributeGraph`.
 
-En esa copia, las 219 semillas únicas persistentes coincidieron con el nativo con `AG_ASYNC_LAYOUTS=0` en Debug y Release. En la campaña `VALUES` de 10.000 operaciones, `.equatableAlways` dio 0 diferencias frente a esa configuración determinista. Frente al nativo normal (`FUZZ_COUNT=1`) quedaron 177 diferencias en Debug y 177 en Release, todas `ec-only`; no hubo diferencias de valor, estructura ni terminación. La evaluación completa en la copia temporal pasó 899/899 pruebas en Debug y 898/898 en Release; `HotReadPerformanceTests` pasó el umbral de Release en las cuatro mediciones reportadas. Los resultados normales siguen sujetos al orden de finalización de la cola asíncrona nativa.
+In that copy, all 219 unique persistent seeds matched native with `AG_ASYNC_LAYOUTS=0` in Debug and Release. In the 10,000-operation `VALUES` campaign, `.equatableAlways` produced zero differences against that deterministic configuration. Against native's normal behavior (`FUZZ_COUNT=1`), 177 differences remained in Debug and 177 in Release; all were `ec-only`, with no value, structure, or termination differences. The full suite in the temporary copy passed 899/899 tests in Debug and 898/898 in Release; `HotReadPerformanceTests` passed the Release threshold in all four reported measurements. Normal results remain subject to when the native asynchronous queue finishes.
 
-Con esa evidencia, `Attribute(value:)` se cambió a `.equatableAlways`. La comparación queda alineada con el modo nativo configurado (`0x103`); el motor actual no reproduce una transición de descriptor frío a caliente idéntica al caché asíncrono nativo. Por ello, las diferencias `ec-only` de la campaña normal no se consideran cerradas por este cambio y requieren caracterización separada.
+Based on this evidence, `Attribute(value:)` was changed to `.equatableAlways`. The comparison now matches the configured native mode (`0x103`); the current engine does not reproduce the native asynchronous cache's cold-to-warm descriptor transition. Therefore, this change does not close the `ec-only` differences in the normal campaign; they require separate characterization.
 
-**Verificación en el checkout real (`gpt/continuacion`, con los cambios locales existentes):** primero se añadió `AppleCreationAPITests.aValueAttributeUsesEquatableAlwaysForWrites` y se comprobó que falla antes del cambio (`0.0 → -0.0` incrementaba la versión y reemplazaba el valor). Después del cambio, la prueba focalizada junto con `AppleCreationAPITests`, `EquatableAlwaysTests` y `CompareValuesTests` pasó: **26/26 en Debug y 26/26 en Release**. La suite completa pasó **900/900 en Debug**. En Release la suite completa registró dos fallos de umbral de tiempo bajo carga (`IndirectRedirectPerformanceTests`: 248,39 ms frente a 200 ms; `MultiThreadContextPerformanceTests`: 1246,11 ms frente a 200 ms); al repetir esas dos suites junto con `HotReadPerformanceTests` de forma aislada, pasaron **4/4 pruebas**, con 75,08 ms en redirecciones, 53,05 ms en concurrencia y lecturas calientes de 142,42/145,29 ms. No se cambió la implementación para ocultar ni relajar esos umbrales.
+**Verification on the actual checkout (`gpt/continuacion`, with existing local changes):** `AppleCreationAPITests.aValueAttributeUsesEquatableAlwaysForWrites` was added first and confirmed to fail before the change (`0.0 → -0.0` incremented the version and replaced the value). After the change, that focused test together with `AppleCreationAPITests`, `EquatableAlwaysTests`, and `CompareValuesTests` passed: **26/26 in Debug and 26/26 in Release**. The full suite passed **900/900 in Debug**. The full Release suite recorded two timing-threshold failures under load (`IndirectRedirectPerformanceTests`: 248.39 ms vs. 200 ms; `MultiThreadContextPerformanceTests`: 1246.11 ms vs. 200 ms). Isolated reruns of those two suites together with `HotReadPerformanceTests` passed **4/4 tests**, with 75.08 ms for redirects, 53.05 ms for concurrency, and hot reads of 142.42/145.29 ms. The implementation was not changed to hide or relax these thresholds.
 
-El fuzzer de 10.000 operaciones y las 219 semillas se ejecutaron en la copia temporal con exactamente el mismo cambio de política, no se reconstruyeron en este checkout. Sus resultados se conservan arriba como evidencia del experimento; una campaña desde el checkout actual queda como verificación posterior si se quiere renovar los artefactos del fuzzer.
+The 10,000-operation fuzzer and the 219 seeds ran in the temporary copy with exactly the same policy change; they were not rebuilt from this checkout. Their results are retained above as experimental evidence. A campaign from the current checkout remains a follow-up verification if updated fuzzer artifacts are needed.
