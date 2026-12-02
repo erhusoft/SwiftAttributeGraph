@@ -41,6 +41,17 @@ import Testing
         #expect(a.value == 6)
     }
 
+    @Test func aValueAttributeUsesEquatableAlwaysForWrites() {
+        let graph = Graph(); let sg = graph.makeSubgraph()
+        let a = graph.withCurrent(sg) { Attribute(value: 0.0) }
+        let initialVersion = graph.version(of: a.id)
+
+        graph.setValue(-0.0, for: a)
+
+        #expect(graph.version(of: a.id) == initialVersion)
+        #expect(a.value.bitPattern == Double(0.0).bitPattern)
+    }
+
     @Test func aValueAttributeWithoutACurrentSubgraphStopsTheProgram() async { // value-no-subgraph: "attempting to create attribute with no subgraph: External<Int>"
         await #expect(processExitsWith: .failure) {
             _ = Graph()

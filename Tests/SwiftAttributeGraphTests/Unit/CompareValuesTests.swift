@@ -15,6 +15,28 @@ import Testing
         static func == (l: ClassEq, r: ClassEq) -> Bool { true }
     }
 
+    private final class ColdToken {}
+    private struct ColdLayoutValue: Equatable {
+        let token: ColdToken
+        let value: Int
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.value == rhs.value }
+    }
+    private struct SynchronousColdLayoutValue: Equatable {
+        let token: ColdToken
+        let value: Int
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.value == rhs.value }
+    }
+    private struct ColdPODValue: Equatable {
+        var id: Int64
+        var extra: Int64
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+    private struct SynchronousColdPODValue: Equatable {
+        var id: Int64
+        var extra: Int64
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+    }
+
     @Test func bitwiseComparesBytes() {
         #expect(compareValues(0.0, -0.0, mode: .bitwise) == false)
         #expect(compareValues(String(repeating: "a", count: 40), String(repeating: "a", count: 40), mode: .bitwise) == false)
@@ -37,14 +59,46 @@ import Testing
 
     @Test func copyOnWriteBitDecidesPODEqualityInModeThree() {
         // Measured on macOS 15.8 (copy-on-write probe, warm): 0x003 compares a POD with a partial == by bytes (false);
-        // 0x103 by == (true). Mode 2 does not change with the bit.
+        // 0x103 by == (true) once the layout descriptor is ready (0x303 fetches synchronously). Mode 2 does not change with the bit.
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x003)) == false)
+        #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x303)) == true)
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x103)) == true)
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x002)) == false)
     }
 
     @Test func optionsSelectTheMode() {
+        #expect(compareValues(0.0, -0.0, options: ComparisonOptions(rawValue: 0x303)) == true)
         #expect(compareValues(0.0, -0.0, options: ComparisonOptions(rawValue: 0x103)) == true)
         #expect(compareValues(0.0, -0.0, options: ComparisonOptions(rawValue: 0x100)) == false)
+    }
+
+    @Test func stateComparisonFallsBackToBytesUntilLayoutIsReady() {
+        let lhs = ColdLayoutValue(token: ColdToken(), value: 1)
+        let rhs = ColdLayoutValue(token: ColdToken(), value: 1)
+        let options = ComparisonOptions(rawValue: 0x103)
+
+        #expect(compareValues(lhs, rhs, options: options) == false)
+        #expect(compareValues(lhs, rhs, options: options) == true)
+    }
+
+    @Test func synchronousLayoutFetchSkipsTheColdByteFallback() {
+        let lhs = SynchronousColdLayoutValue(token: ColdToken(), value: 1)
+        let rhs = SynchronousColdLayoutValue(token: ColdToken(), value: 1)
+        let options = ComparisonOptions(rawValue: 0x303)
+
+        #expect(compareValues(lhs, rhs, options: options) == true)
+    }
+
+    @Test func podComparisonFallsBackToBytesUntilLayoutIsReady() {
+        let options = ComparisonOptions(rawValue: 0x103)
+
+        #expect(compareValues(ColdPODValue(id: 1, extra: 100), ColdPODValue(id: 1, extra: 200), options: options) == false)
+        #expect(compareValues(ColdPODValue(id: 1, extra: 200), ColdPODValue(id: 1, extra: 300), options: options) == true)
+    }
+
+    @Test func synchronousLayoutFetchSkipsTheColdByteFallbackForPOD() {
+        let options = ComparisonOptions(rawValue: 0x303)
+
+        #expect(compareValues(SynchronousColdPODValue(id: 1, extra: 100), SynchronousColdPODValue(id: 1, extra: 200), options: options) == true)
     }
 }
