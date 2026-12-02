@@ -56,8 +56,7 @@ public struct AnyRuleContext: Equatable {
         of attribute: Attribute<Value>,
         options: AGValueOptions = []
     ) -> (value: Value, flags: AGChangedValueFlags) {
-        let res = changedValue(of: attribute, options: options)
-        return (res.value, res.changed ? .changed : [])
+        graph.valueAndFlags(of: attribute, for: node, options: options)
     }
 
     /// Reads `attribute` as a dependency (`AnyRuleContext.subscript(Attribute)`).

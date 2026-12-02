@@ -19,6 +19,8 @@
     /// Whether the node was made with no value (`Attribute.init(type:)`): native keeps it dirty and pending after its first write.
     var madeWithNoValue: Bool { false }
 
+    /// Whether the stored value type is non-POD (`!_isPOD(Value.self)`), matching Swift VWT `IsNonPOD` bit.
+    var isNonPODValue: Bool { false }
     /// Whether this is an offset attribute (`unsafeOffset`), which native does not count as a direct attribute.
     var isOffsetAttribute: Bool { false }
     /// The source of an offset represented by an internal projection rule.
@@ -79,6 +81,7 @@
     @usableFromInline let type: NodeType<Value>
 
     override var valueType: Any.Type { Value.self }
+    override var isNonPODValue: Bool { !_isPOD(Value.self) }
 
     override func offsetAttribute<Member>(of source: AttributeID, at offset: Int, as member: Member.Type) -> AttributeID? {
         Attribute<Value>(id: source).unsafeOffset(at: offset, as: member).id

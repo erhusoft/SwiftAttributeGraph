@@ -2,6 +2,9 @@
 enum NodeState {
     /// The main-thread state bit inherited from an upstream node during dirty propagation.
     static let propagatedMainThread: UInt16 = 1 << 14
+    /// Set on a reader node when it reads a main-thread non-POD source with `inputOptionsSyncMainRef` (`Node+0` bit 3
+    /// in native AttributeGraph; reflected as `0x40` in `valueState`).
+    static let requiresMainThread: UInt16 = 1 << 15
 
     /// The node is a rule (it computes its value from other attributes).
     static let isRule: UInt16 = 1 << 0

@@ -106,8 +106,7 @@ public struct RuleContext<Value> {
     /// Reads `attribute` as a dependency of this rule and returns its value and flags (`RuleContext.valueAndFlags` in
     /// native AttributeGraph). The `changed` flag is the one ``changedValue(of:options:)`` reports.
     public func valueAndFlags<T>(of attribute: Attribute<T>, options: AGValueOptions = []) -> (value: T, flags: AGChangedValueFlags) {
-        let read = changedValue(of: attribute, options: options)
-        return (read.value, read.changed ? .changed : [])
+        graph.valueAndFlags(of: attribute, for: node, options: options)
     }
 
     /// Reads `weakAttribute` if its target is still alive (recording a dependency) and reports whether it changed

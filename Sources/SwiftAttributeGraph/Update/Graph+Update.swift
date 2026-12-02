@@ -213,6 +213,17 @@ extension Graph {
         for consumer: UInt32,
         options: AGValueOptions
     ) -> (value: Value, changed: Bool) {
+        let result = valueAndFlags(of: attribute, for: consumer, options: options)
+        return (result.value, result.flags.contains(.changed))
+    }
+
+    /// Reads `attribute` with `options` and returns its value and `AGChangedValueFlags` (`_AGGraphGetValue` →
+    /// `AG::Graph::input_value_ref_slow` in native AttributeGraph).
+    func valueAndFlags<Value>(
+        of attribute: Attribute<Value>,
+        for consumer: UInt32,
+        options: AGValueOptions
+    ) -> (value: Value, flags: AGChangedValueFlags) {
         let readOptions = ReadOptions(rawValue: options.rawValue)
         if readOptions.contains(.noDependency) || consumer == Graph.noNode {
             if let target = resolveLiveIndirectNode(attribute.id) {
@@ -224,16 +235,44 @@ extension Graph {
                     let versionBefore = table.versions[t]
                     let value = withoutUpdate { self.value(of: attribute) }
                     if !wasDirty && hadValue {
-                        return (value, false)
+                        return (value, [])
                     }
-                    return (value, !hadValue || table.versions[t] != versionBefore)
+                    let changed = !hadValue || table.versions[t] != versionBefore
+                    return (value, changed ? .changed : [])
                 }
             }
             let value = withoutUpdate { self.value(of: attribute) }
-            return (value, false)
+            return (value, [])
         }
         let value = self.value(of: attribute, options: readOptions)
-        return (value, inputChanged(of: consumer, source: attribute.id.index) ?? true)
+        var flags: AGChangedValueFlags = (inputChanged(of: consumer, source: attribute.id.index) ?? true) ? .changed : []
+        if options.contains(.inputOptionsSyncMainRef),
+           !_isPOD(Value.self),
+           sourceRequiresMainRef(attribute.id) {
+            table.state[Int(consumer)] |= NodeState.requiresMainThread
+            flags.insert(.requiresMainThread)
+        }
+        return (value, flags)
+    }
+
+    private func sourceRequiresMainRef(_ id: AttributeID) -> Bool {
+        var current = id
+        while table.isLive(current) {
+            let index = current.index
+            let box = table.box(at: index)
+            if table.state[Int(index)] & NodeState.indirect != 0,
+               let ind = box as? AnyIndirectNode {
+                current = ind.source
+                continue
+            }
+            if let offSrc = box.offsetSource {
+                current = offSrc
+                continue
+            }
+            let typeFlags = box.bodyTypeFlags
+            return typeFlags.contains(.mainThread) && !typeFlags.contains(.asyncThread) && box.isNonPODValue
+        }
+        return false
     }
 
     /// The read itself, for callers that already know the running graph is this one (`Attribute.value` found it in
