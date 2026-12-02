@@ -51,8 +51,7 @@ public struct AnyRuleContext: Equatable {
         of attribute: Attribute<Value>,
         options: AGValueOptions = []
     ) -> (value: Value, changed: Bool) {
-        let val = graph.value(of: attribute, options: Graph.ReadOptions(rawValue: options.rawValue))
-        return (val, graph.inputChanged(of: node, source: attribute.id.index) ?? true)
+        graph.changedValue(of: attribute, for: node, options: options)
     }
 
     /// Reads `attribute` as a dependency and returns its value and change flags.

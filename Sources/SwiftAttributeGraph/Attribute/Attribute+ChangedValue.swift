@@ -4,8 +4,6 @@ extension Attribute {
     /// read does.
     public func changedValue(options: AGValueOptions = []) -> (value: Value, changed: Bool) {
         let graph = self.graph
-        let value = graph.value(of: self, options: Graph.ReadOptions(rawValue: options.rawValue))
-        guard graph.evaluatingNode != Graph.noNode else { return (value, false) }
-        return (value, graph.inputChanged(of: graph.evaluatingNode, source: id.index) ?? true)
+        return graph.changedValue(of: self, for: graph.evaluatingNode, options: options)
     }
 }

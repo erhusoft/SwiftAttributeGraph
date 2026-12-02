@@ -204,6 +204,38 @@ extension Graph {
         return value(of: attribute)
     }
 
+    /// Reads `attribute` with `options` and reports whether its value changed (`_AGGraphGetValue` /
+    /// `_AGGraphGetInputValue`). When `options` sets bit 2 (`noDependency`) or there is no active consumer,
+    /// no dependency edge is recorded and `changed` follows `AG::Graph::value_ref`: `false` for inputs and
+    /// clean rules, and `true` only when a dirty or uninitialized rule changes its value during this read.
+    func changedValue<Value>(
+        of attribute: Attribute<Value>,
+        for consumer: UInt32,
+        options: AGValueOptions
+    ) -> (value: Value, changed: Bool) {
+        let readOptions = ReadOptions(rawValue: options.rawValue)
+        if readOptions.contains(.noDependency) || consumer == Graph.noNode {
+            if let target = resolveLiveIndirectNode(attribute.id) {
+                let t = Int(target)
+                let stateBefore = table.state[t]
+                if stateBefore & NodeState.isRule != 0 {
+                    let wasDirty = stateBefore & NodeState.dirty != 0
+                    let hadValue = stateBefore & NodeState.hasValue != 0
+                    let versionBefore = table.versions[t]
+                    let value = withoutUpdate { self.value(of: attribute) }
+                    if !wasDirty && hadValue {
+                        return (value, false)
+                    }
+                    return (value, !hadValue || table.versions[t] != versionBefore)
+                }
+            }
+            let value = withoutUpdate { self.value(of: attribute) }
+            return (value, false)
+        }
+        let value = self.value(of: attribute, options: readOptions)
+        return (value, inputChanged(of: consumer, source: attribute.id.index) ?? true)
+    }
+
     /// The read itself, for callers that already know the running graph is this one (`Attribute.value` found it in
     /// the thread-local slot, so it skips the second lookup).
     @inline(__always)

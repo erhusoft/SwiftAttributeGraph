@@ -93,8 +93,7 @@ public struct RuleContext<Value> {
 
     /// Reads `attribute` (it becomes a dependency) and reports whether it changed since the previous run.
     public func changedValue<T>(of attribute: Attribute<T>, options: AGValueOptions = []) -> (value: T, changed: Bool) {
-        let value = graph.value(of: attribute, options: Graph.ReadOptions(rawValue: options.rawValue))
-        return (value, graph.inputChanged(of: node, source: attribute.id.index) ?? true)
+        graph.changedValue(of: attribute, for: node, options: options)
     }
 
     /// Runs `body` as part of this context's attribute: inside it the current attribute and the dependencies read are this
