@@ -351,13 +351,15 @@ public final class Graph {
     }
 
     /// Links `child` under `parent` in the subgraph DAG. Rejects self-links and cycles.
+    ///
+    /// Native `_AGSubgraphAddChild2` (`0x1b1a66950`) traps if `parent` was invalidated and is a no-op if `child` was
+    /// already invalidated.
     func addChild(_ child: Subgraph, to parent: Subgraph, tag: UInt8 = 0) {
         assertOwnThread()
         precondition(child.id.graphTag == parent.id.graphTag, "child subgraph must have same graph")
         precondition(subgraphs.isLive(parent.id) && !subgraphs.isFalling(index: parent.id.index),
                      "addChild: the parent subgraph was invalidated")
-        precondition(subgraphs.isLive(child.id) && !subgraphs.isFalling(index: child.id.index),
-                     "addChild: the child subgraph was invalidated")
+        guard subgraphs.isLive(child.id), !subgraphs.isFalling(index: child.id.index) else { return }
         subgraphs.addChild(child.id.index, to: parent.id.index, tag: tag)
     }
 

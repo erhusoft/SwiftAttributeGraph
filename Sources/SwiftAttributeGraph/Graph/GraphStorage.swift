@@ -79,6 +79,10 @@ final class GraphStorage {
 
     /// The primary root subgraph of this storage (never invalidated).
     let rootSubgraph: Subgraph
+    /// Live synthetic per-handle root subgraph indices (not visible to Apple parent/counter APIs).
+    @exclusivity(unchecked) var syntheticRootSubgraphs: Set<UInt32>
+    /// Total synthetic per-handle root subgraphs ever allocated in this storage.
+    @exclusivity(unchecked) var createdSyntheticRootSubgraphs: Int = 1
     /// Active subgraph scope set by `withCurrent(_:_:)` or `Subgraph.current = ...`, shared across all handles of
     /// this storage (including `registryGraph`). When `nil`, each handle falls back to its own `rootSubgraph`.
     @exclusivity(unchecked) var activeSubgraph: SubgraphID?
@@ -126,6 +130,7 @@ final class GraphStorage {
         subgraphs.generationBase = tag << 16
         let root = subgraphs.allocate(parent: nil)
         rootSubgraph = Subgraph(id: root)
+        syntheticRootSubgraphs = [root.index]
         ThreadLocalSubgraph.resetCleared()
         GraphRegistry.bind(tag: tag, to: self)
     }

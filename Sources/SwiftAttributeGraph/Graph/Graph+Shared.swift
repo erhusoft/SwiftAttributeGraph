@@ -18,6 +18,8 @@ extension Graph {
         let sharedStorage = shared.storage
         let ctx = shared.makeSharedContext()
         let root = sharedStorage.subgraphs.allocate(parent: nil, context: ctx.subgraphContext.rawValue)
+        sharedStorage.syntheticRootSubgraphs.insert(root.index)
+        sharedStorage.createdSyntheticRootSubgraphs += 1
         self.init(sharedStorage: sharedStorage, context: ctx, rootSubgraph: Subgraph(id: root))
     }
 

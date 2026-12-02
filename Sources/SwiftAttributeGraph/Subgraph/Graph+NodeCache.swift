@@ -89,7 +89,7 @@ extension Graph {
                       subgraphs.context(of: UInt32(index)) == targetCtx else { continue }
                 let sg = Subgraph(id: sgID)
                 if sg != storage.rootSubgraph {
-                    invalidate(sg)
+                    invalidate(sg, allowingSyntheticRoot: true)
                 }
             }
             // Native `Context::~Context` calls `invalidate_subgraphs`.

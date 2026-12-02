@@ -49,9 +49,18 @@ extension Graph {
     /// Rules outside the set that read what it owned have those input edges detached, keeping their cached value until
     /// another live input dirties them (matching native AttributeGraph).
     public func invalidate(_ subgraph: Subgraph) {
+        invalidate(subgraph, allowingSyntheticRoot: false)
+    }
+
+    func invalidate(_ subgraph: Subgraph, allowingSyntheticRoot: Bool) {
         withExtendedLifetime(storage) {
             assertOwnThread()
-            precondition(subgraph != storage.rootSubgraph, "invalidate: the root subgraph cannot be invalidated")
+            if allowingSyntheticRoot {
+                precondition(subgraph != storage.rootSubgraph, "invalidate: the root subgraph cannot be invalidated")
+            } else {
+                precondition(!storage.syntheticRootSubgraphs.contains(subgraph.id.index),
+                             "invalidate: the root subgraph cannot be invalidated")
+            }
             // Invalidating a subgraph that is already gone does nothing, as native AttributeGraph does (oracle scenario
             // `subgraph-single-observer`: the second invalidation runs no observer and does not trap).
             guard subgraphs.isLive(subgraph.id) else { return }
@@ -189,6 +198,7 @@ extension Graph {
         }
         for index in order {
             nodeCaches.removeValue(forKey: index)
+            storage.syntheticRootSubgraphs.remove(index)
             subgraphs.release(index: index)
         }
 

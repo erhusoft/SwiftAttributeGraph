@@ -119,4 +119,37 @@ import Testing
             #expect(observed == (1, 1, 0, 1))
         }
     }
+
+    @Test func creatingAndInvalidatingSharedHandleDoesNotCountSyntheticRootSubgraph() {
+        let g1 = Graph()
+        #expect(g1.counter(for: .subgraphs) == 0)
+        #expect(g1.counter(for: .createdSubgraphs) == 0)
+
+        let g2 = Graph(shared: g1)
+        #expect(g1.counter(for: .subgraphs) == 0)
+        #expect(g1.counter(for: .createdSubgraphs) == 0)
+        #expect(g2.counter(for: .subgraphs) == 0)
+        #expect(g2.counter(for: .createdSubgraphs) == 0)
+
+        let s2 = Subgraph(graph: g2)
+        #expect(g1.counter(for: .subgraphs) == 1)
+        #expect(g1.counter(for: .createdSubgraphs) == 1)
+        #expect(g2.counter(for: .subgraphs) == 1)
+        #expect(g2.counter(for: .createdSubgraphs) == 1)
+
+        g2.invalidate()
+        #expect(g1.counter(for: .subgraphs) == 0)
+        #expect(g1.counter(for: .createdSubgraphs) == 1)
+        withExtendedLifetime((g1, g2, s2)) {}
+    }
+
+    @Test func readingCounterOnInvalidatedSharedHandleStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let g1 = Graph()
+            let g2 = Graph(shared: g1)
+            g2.invalidate()
+            _ = g2.counter(for: .nodes)
+            withExtendedLifetime((g1, g2)) {}
+        }
+    }
 }

@@ -196,4 +196,115 @@ import Testing
             s2New.invalidate()
         }
     }
+
+    @Test func subgraphCreatedForSharedHandleInsideOtherHandleApplyUsesSharedHandleContextAndNoParent() {
+        // Case A1: invalidate g1 first -> s2 survives; then invalidate g2 -> s2 dies.
+        do {
+            let g1 = Graph()
+            let g2 = Graph(shared: g1)
+            let s1 = Subgraph(graph: g1)
+            let s2 = s1.apply { Subgraph(graph: g2) }
+            #expect(s2.graph === g2)
+            #expect(s2.graph !== g1)
+            #expect(s2.parentCount == 0)
+            #expect(s1.childCount == 0)
+            g1.invalidate()
+            #expect(!s1.isValid)
+            #expect(s2.isValid)
+            g2.invalidate()
+            #expect(!s2.isValid)
+            withExtendedLifetime((g1, g2, s1, s2)) {}
+        }
+
+        // Case A2: invalidate g2 first -> s2 dies while s1 survives.
+        do {
+            let g1 = Graph()
+            let g2 = Graph(shared: g1)
+            let s1 = Subgraph(graph: g1)
+            let s2 = s1.apply { Subgraph(graph: g2) }
+            g2.invalidate()
+            #expect(s1.isValid)
+            #expect(!s2.isValid)
+            g1.invalidate()
+            #expect(!s1.isValid)
+            withExtendedLifetime((g1, g2, s1, s2)) {}
+        }
+    }
+
+    @Test func subgraphsCreatedOnPrimaryAndSharedHandlesReportZeroVisibleParents() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+        #expect(s1.parentCount == 0)
+        #expect(s2.parentCount == 0)
+        #expect(g1.parentCount(of: s2) == 0)
+        #expect(g2.parentCount(of: s1) == 0)
+        #expect(s1.childCount == 0)
+        #expect(s2.childCount == 0)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func addChildAcrossSharedHandlesPropagatesFlagsUpdatesAndSurvivesPrimaryInvalidation() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+
+        var evalCount = 0
+        let inp = s2.apply { Attribute(value: 5) }
+        let r2 = s2.apply { g2.makeRule { evalCount += 1; return inp.value + 10 } }
+        r2.flags = AnyAttribute.Flags(rawValue: 1)
+
+        s1.addChild(s2)
+
+        #expect(s1.childCount == 1)
+        #expect(s2.parentCount == 1)
+        #expect(s1.intersects(flags: AnyAttribute.Flags(rawValue: 1)))
+        #expect(s1.isDirty(flags: AnyAttribute.Flags(rawValue: 1)))
+
+        var visited = 0
+        s1.forEach(AnyAttribute.Flags(rawValue: 1)) { _ in visited += 1 }
+        #expect(visited == 0)
+
+        s1.update(flags: AnyAttribute.Flags(rawValue: 1))
+        #expect(evalCount == 1)
+        #expect(!s1.isDirty(flags: AnyAttribute.Flags(rawValue: 1)))
+
+        var obs1 = false
+        var obs2 = false
+        _ = s1.addObserver { obs1 = true }
+        _ = s2.addObserver { obs2 = true }
+        g1.invalidate()
+        #expect(obs1)
+        #expect(!obs2)
+        #expect(!s1.isValid)
+        #expect(s2.isValid)
+        #expect(s2.parentCount == 0)
+        #expect(r2.value == 15)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func addChildIgnoresAlreadyInvalidatedChildAndInvalidatedSubgraphReportsZeroParentCount() {
+        let g1 = Graph()
+        let g2 = Graph(shared: g1)
+        let s1 = Subgraph(graph: g1)
+        let s2 = Subgraph(graph: g2)
+
+        s2.invalidate()
+        s1.addChild(s2)
+        #expect(s1.childCount == 0)
+        #expect(s2.parentCount == 0)
+        #expect(g1.parentCount(of: s2) == 0)
+        withExtendedLifetime((g1, g2, s1, s2)) {}
+    }
+
+    @Test func invalidatingSharedHandleSyntheticRootSubgraphStopsTheProgram() async {
+        await #expect(processExitsWith: .failure) {
+            let g1 = Graph()
+            let g2 = Graph(shared: g1)
+            g2.invalidate(g2.rootSubgraph)
+            withExtendedLifetime((g1, g2)) {}
+        }
+    }
 }

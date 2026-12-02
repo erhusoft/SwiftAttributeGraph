@@ -20,14 +20,15 @@ extension Graph {
     /// hangs from the root internally, but a native subgraph has no parent until one links it, so the root is left out
     /// (oracle scenarios `parents-lone-default-context` and `parents-two-parents-one-dies`).
     private func reportedParents(of subgraph: Subgraph) -> [UInt32] {
-        let root = rootSubgraph.id.index
-        return subgraphs.parents(of: subgraph.id.index).filter { $0 != root }
+        subgraphs.parents(of: subgraph.id.index).filter { !storage.syntheticRootSubgraphs.contains($0) }
     }
 
     /// The number of parents of `subgraph` that were linked to it (`AGSubgraphGetParentCount`).
+    ///
+    /// Native `_AGSubgraphGetParentCount` (`0x1b1a66a7c`) returns `0` for an already-invalidated subgraph.
     public func parentCount(of subgraph: Subgraph) -> UInt64 {
         assertOwnThread()
-        precondition(subgraphs.isLive(subgraph.id), "accessing invalidated subgraph")
+        guard subgraphs.isLive(subgraph.id) else { return 0 }
         return UInt64(reportedParents(of: subgraph).count)
     }
 

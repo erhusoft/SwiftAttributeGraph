@@ -65,14 +65,15 @@ extension Graph {
     /// `docs/AUDITORIA-PARIDAD-MOTOR.md`.
     public func counter(for query: CounterQueryType) -> UInt64 {
         assertOwnThread()
+        precondition(!isInvalidated, "invalidated graph")
         switch query {
         case .nodes: return UInt64(table.liveCount - table.liveIndirectCount)
         case .transactions: return transactionCount
         case .updates: return updateCount
         case .changes: return changeCount
         case .createdNodes: return createdNodeCount - UInt64(table.createdIndirectCount)
-        case .subgraphs: return UInt64(subgraphs.liveCount - 1)
-        case .createdSubgraphs: return UInt64(subgraphs.createdCount - 1)
+        case .subgraphs: return UInt64(subgraphs.liveCount - storage.syntheticRootSubgraphs.count)
+        case .createdSubgraphs: return UInt64(subgraphs.createdCount - storage.createdSyntheticRootSubgraphs)
         case .contextID: return activeContext?.contextID ?? (graphCounterID + 1)
         case .graphID: return graphCounterID
         case .threadUpdating: return frames.isEmpty ? 0 : 1
