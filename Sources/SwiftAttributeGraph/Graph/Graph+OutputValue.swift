@@ -18,7 +18,12 @@ extension Graph {
         guard let graph = ThreadLocalGraph.current(), graph.evaluatingNode != Graph.noNode else {
             preconditionFailure("no attribute updating")
         }
-        return (graph, graph.evaluatingNode)
+        let node = graph.evaluatingNode
+        precondition(
+            graph.table.state[Int(node)] & NodeState.evaluating != 0,
+            "attribute is not evaluating: \(node)"
+        )
+        return (graph, node)
     }
 
     /// A pointer to the current value of the attribute that is evaluating, or `nil` if it has none yet

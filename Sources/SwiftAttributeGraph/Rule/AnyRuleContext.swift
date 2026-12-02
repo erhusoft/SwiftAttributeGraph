@@ -40,10 +40,7 @@ public struct AnyRuleContext: Equatable {
 
     /// Runs `body` within this rule context (`AnyRuleContext.update(body:)`).
     public func update(body: () -> Void) {
-        let previous = graph.evaluatingNode
-        graph.evaluatingNode = node
-        defer { graph.evaluatingNode = previous }
-        body()
+        graph.withUpdate(node: node, body)
     }
 
     /// Reads `attribute` as a dependency and reports whether it changed.

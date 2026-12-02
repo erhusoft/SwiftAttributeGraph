@@ -298,6 +298,31 @@ extension Graph {
         return body()
     }
 
+    /// Runs `body` with a scoped update frame for `node` (`_AGGraphWithUpdate` / `AG::Graph::with_update`).
+    ///
+    /// Installs the graph in thread-local storage and pushes a frame onto `frames` so `AnyAttribute.current`,
+    /// dependency recording, and `threadUpdating` / `contextThreadUpdating` observe `node`, without setting
+    /// `NodeState.evaluating` on the node itself (so `outputValue()` / `setOutputValue(_:)` still require
+    /// the node to be actively evaluating its value).
+    func withUpdate(node: UInt32, _ body: () -> Void) {
+        assertOwnThread()
+        let n = Int(node)
+        precondition(
+            table.state[n] & NodeState.indirect == 0 && !table.box(at: node).isOffsetAttribute,
+            "non-direct attribute id: \(node)"
+        )
+        let previousGraph = ThreadLocalGraph.install(self)
+        let previousNode = evaluatingNode
+        frames.append(UpdateFrame(node: node, next: 0, isCancelled: isCurrentFrameCancelled))
+        evaluatingNode = node
+        defer {
+            evaluatingNode = previousNode
+            frames.removeLast()
+            ThreadLocalGraph.set(previousGraph)
+        }
+        body()
+    }
+
     /// Static convenience for ``withoutUpdate(_:)-5k18s`` that uses the graph whose rule is currently running on this
     /// thread (or runs `body` directly if no rule is running).
     public static func withoutUpdate<T>(_ body: () -> T) -> T {
