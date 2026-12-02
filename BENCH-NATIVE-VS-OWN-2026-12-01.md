@@ -34,18 +34,21 @@ The measurements came from `tools/NativeProbe/Bench/bench.py`. Results are speci
 | `equal-write-cut` | 1,000 | 0.38 ms (0.37–0.42) | 0.50 ms (0.49–0.61) | 0.76x | Native |
 | `equal-write-cut` | 10,000 | 6.38 ms (6.35–6.48) | 3.98 ms (3.93–4.06) | 1.60x | Own |
 | `equal-write-cut` | 100,000 | 386.10 ms (383.29–387.04) | 40.86 ms (40.37–41.00) | 9.45x | Own |
+| `subgraph-churn`\* | 1,000 | 2.64 ms (2.43–3.08) | 2.57 ms (2.24–3.10) | 1.03x | Own |
+| `subgraph-churn`\* | 10,000 | 22.91 ms (22.33–23.02) | 21.77 ms (21.74–22.16) | 1.05x | Own |
+| `subgraph-churn`\* | 100,000 | 220.07 ms (213.14–288.39) | 201.32 ms (199.43–206.97) | 1.09x | Own |
 | `display-list-shape` | 1,000 | 8.21 ms (8.00–8.42) | 4.68 ms (4.55–4.96) | 1.76x | Own |
 | `display-list-shape` | 10,000 | 1,000.05 ms (996.76–1,003.09) | 46.06 ms (44.76–46.84) | 21.71x | Own |
 | `cold-read-moderate` | 1,000 | 1.75 ms (1.67–1.81) | 0.62 ms (0.61–0.65) | 2.84x | Own |
 | `cold-read-moderate` | 5,000 | 93.46 ms (89.70–133.92) | 2.67 ms (2.51–6.87) | 35.01x | Own |
 
-Across the **24 comparable cases**, SwiftAttributeGraph was faster in **19** and the native engine in **5**. The native wins were four small, sub-millisecond cases and `diamond-layers` at 10,000. Startup and process overhead are significant in the smallest cases.
+Across the **27 comparable cases**, SwiftAttributeGraph was faster in **22** and the native engine in **5**. The native wins were four small, sub-millisecond cases and `diamond-layers` at 10,000. Startup and process overhead are significant in the smallest cases.
 
-## Excluded cases and benchmark-harness issue
+\* `subgraph-churn` was measured after fixing the native benchmark adapter in `tools/NativeProbe/Bench/Sources/main.swift` (on `master` `10c9fc4`), so both drivers create each iteration's 3 attributes inside the temporary subgraph and verify equivalent pre/post counts (`liveNodes` delta `0`, `createdNodes` delta `3 × N`, `liveSubgraphs` delta `0`, `createdSubgraphs` delta `N`, `runs == N`). Raw results: `tools/NativeProbe/Results/bench-2026-12-01-subgraph-churn-fix/results.json`.
 
-`subgraph-churn` results from this run are **not valid for a performance comparison**. The native benchmark adapter wraps each `input` and `rule` creation in `rootSubgraph.apply`, which overrides the temporary subgraph selected by the workload. Native nodes are therefore created under the root and remain alive when the temporary subgraph is invalidated; the own-engine driver creates them under the temporary subgraph and frees them. The reported node deltas (`3 × N` native vs. `0` own) and the native timeout at 100,000 reflect this adapter bug, not a measured engine performance difference. The workload must be rerun after correcting the adapter.
+## Excluded cases
 
-`display-list-shape` at 100,000 also has no comparison: the native process exceeded the 60-second timeout. SwiftAttributeGraph completed that case in 513.94 ms, but the own-only time is not a ratio.
+`display-list-shape` at 100,000 has no comparison: the native process exceeded the 60-second timeout. SwiftAttributeGraph completed that case in 513.94 ms, but the own-only time is not a ratio.
 
 ## Standalone StressBenchmark
 
