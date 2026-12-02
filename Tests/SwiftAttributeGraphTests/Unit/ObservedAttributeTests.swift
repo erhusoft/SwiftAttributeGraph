@@ -83,4 +83,16 @@ struct ObservedAttributeTests {
             #expect(log.events == ["eval:r1", "eval:r2", "destroy:r2", "destroy:r1"])
         }
     }
+
+    @Test
+    func observedRuleDestroyRunsWhenGraphReleasesItsImplicitRootSubgraph() {
+        let log = LogBox()
+        var graph: Graph? = Graph()
+        let rule = graph!.makeRule(ObservedRule(tag: "root", log: log))
+        #expect(rule.value == 1)
+
+        graph = nil
+
+        #expect(log.events == ["eval:root", "destroy:root"])
+    }
 }

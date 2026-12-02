@@ -105,4 +105,11 @@ struct NodeTable {
         }
         liveCount -= 1
     }
+
+    /// Destroys the bodies of nodes that remain live when their graph storage is released.
+    mutating func destroyRemainingBodies() {
+        for box in boxes {
+            box?.destroyBody()
+        }
+    }
 }

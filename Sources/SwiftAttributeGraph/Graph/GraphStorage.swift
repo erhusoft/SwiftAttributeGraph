@@ -131,6 +131,7 @@ final class GraphStorage {
     }
 
     deinit {
+        table.destroyRemainingBodies()
         GraphRegistry.release(tag: graphTag)
     }
 }
