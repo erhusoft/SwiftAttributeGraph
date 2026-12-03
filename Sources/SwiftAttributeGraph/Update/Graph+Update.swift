@@ -679,6 +679,14 @@ extension Graph {
 
     // MARK: Updating
 
+    /// Counts a top-level update; an indirect attribute is transparent, so its update is counted when it reaches its first rule.
+    private func countTopLevelUpdate(_ root: UInt32) {
+        let s = storage
+        if s.table.state[Int(root)] & NodeState.indirect != 0 || s.table.box(at: root).isOffsetAttribute {
+            s.countsUpdateOnNextRule = true
+        } else { s.updateCount &+= 1 }
+    }
+
     /// Brings a dirty node up to date with an explicit stack: no recursion that depends on the graph's depth.
     ///
     /// A dirty node verifies its previous input edges in ascending attribute index order. It updates dirty prefetched
@@ -687,27 +695,25 @@ extension Graph {
     ///
     /// A rule that reads an input it did not read before reaches this function again from inside the rule; that
     /// nested call still uses the native stack and is the documented limit that M4 removes.
-    func update(_ root: UInt32) {
+    func update(_ root: UInt32, countedByHandler: Bool = false) {
         // A main-thread rule updated from the top goes through the handler once: native `update_attribute` gets result 3 from
         // `UpdateStack::update`, calls `call_main_handler`, which turns the handler off while the closure runs (so the rules
         // read inside do not call it again) and counts one more main update (oracle scenarios `f0` to `f7`, `c1`, `c4`, `c7`).
-        if frames.isEmpty, let handler = mainThreadHandler {
+        // The update itself is counted before the handler runs and the handler pass after it returns (oracle trace of
+        // `updates` / `mainThreadUpdates` read inside and after the handler).
+        if frames.isEmpty, !countedByHandler, let handler = mainThreadHandler {
+            countTopLevelUpdate(root)
             mainThreadHandler = nil
-            mainHandlerPasses &+= 1
             var ran = false
-            handler { ran = true; self.update(root) }
+            handler { ran = true; self.update(root, countedByHandler: true) }
             mainThreadHandler = handler
+            mainHandlerPasses &+= 1
             precondition(ran, "the main thread handler did not run the update")
             return
         }
         let base = frames.count
         let s = storage
-        // An indirect attribute is transparent: the update it starts is counted when it reaches its first rule.
-        if base == 0 {
-            if s.table.state[Int(root)] & NodeState.indirect != 0 || s.table.box(at: root).isOffsetAttribute {
-                s.countsUpdateOnNextRule = true
-            } else { s.updateCount &+= 1 }
-        }
+        if base == 0, !countedByHandler { countTopLevelUpdate(root) }
         defer {
             s.countsUpdateOnNextRule = false
             if base == 0, !s.outputScratch.isEmpty { s.outputScratch.removeAll() }
