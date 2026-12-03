@@ -41,7 +41,9 @@ import Testing
         #expect(a.value == 6)
     }
 
+    /// With the layout descriptor of `Double` ready; the cold first write of a type compares bytes (`ColdLayoutWriteTests`).
     @Test func aValueAttributeUsesEquatableAlwaysForWrites() {
+        _ = compareValues(0.0, 0.0, options: ComparisonOptions(rawValue: 0x103))
         let graph = Graph(); let sg = graph.makeSubgraph()
         let a = graph.withCurrent(sg) { Attribute(value: 0.0) }
         let initialVersion = graph.version(of: a.id)

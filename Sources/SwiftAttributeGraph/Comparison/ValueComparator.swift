@@ -23,7 +23,10 @@ enum ValueComparator {
             if let existing = types[key] {
                 found = existing
             } else {
-                found = NodeType(isEqual: ValueComparator.make(policy, for: Value.self))
+                let isEqual = ValueComparator.make(policy, for: Value.self)
+                let type = NodeType(isEqual: isEqual)
+                if policy == .comparison(.equatableAlways) { ValueComparator.fetchLayoutOnFirstWrite(of: type, then: isEqual) }
+                found = type
                 types[key] = found
             }
             lastKey = key
@@ -52,6 +55,24 @@ enum ValueComparator {
         case .environment:
             let byState = planned(Value.self, mode: .state)
             return { bitwiseEqual($0, $1) || byState($0, $1) }
+        }
+    }
+
+    /// Mode 3 as native `value_set_internal` (`0x1b1a54bb4`) applies it to a stored value: the comparison needs the type's layout
+    /// descriptor, and the first request of a type in the process misses. `TypeDescriptorCache::fetch` (`0x1b1a62c90`) then records
+    /// the type as pending, queues its construction on a background queue (`drain_queue`, `0x1b1a64164`) and returns no descriptor,
+    /// so `LayoutDescriptor::compare` (`0x1b1a60dfc`) compares the bytes; once the descriptor is published, mode 3 uses `==`.
+    /// Native publishes it whenever the background queue runs; the engine publishes it right after the miss, the earliest native can,
+    /// so only the write that misses compares bytes (``ComparisonLayoutCache``; `ColdLayoutWriteTests`).
+    ///
+    /// The node type's first comparison asks the cache and then puts `isEqual` in its place, as native keeps the descriptor in the
+    /// attribute type (`+0x30`) and does not ask again: later writes call `isEqual` directly, with no check. A comparison that
+    /// stayed in place to test a flag cost about 7 ns on every write in Release (34 → 41 ns for an equal `Double`) [O].
+    static func fetchLayoutOnFirstWrite<Value>(of type: NodeType<Value>, then isEqual: @escaping (Value, Value) -> Bool) {
+        type.isEqual = { [unowned type] left, right in
+            type.isEqual = isEqual
+            if ComparisonLayoutCache.shared.fetch(Value.self, synchronously: false) { return isEqual(left, right) }
+            return bitwiseEqual(left, right)
         }
     }
 

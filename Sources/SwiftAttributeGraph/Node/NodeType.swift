@@ -5,8 +5,13 @@
 /// It plays the part of the per-type attribute descriptor of native AttributeGraph [?]: the node stays small and the
 /// typed work lives in functions specialized for `Value`.
 @usableFromInline final class NodeType<Value> {
-    /// Whether two values count as the same under the policy.
-    @usableFromInline let isEqual: (Value, Value) -> Bool
+    /// Whether two values count as the same under the policy. Mode 3 starts with a comparison that runs once and then
+    /// replaces itself (``ValueComparator/Cache``), so it is a variable; the graph is used from one thread.
+    #if DEBUG && !SAG_UNCHECKED
+    @usableFromInline var isEqual: (Value, Value) -> Bool
+    #else
+    @exclusivity(unchecked) @usableFromInline var isEqual: (Value, Value) -> Bool
+    #endif
 
     /// Runs a ``ClosureRuleNode`` of this type (given as its base class) and stores its result; returns whether the
     /// value changed. `nil` until the first closure rule of the type is created.

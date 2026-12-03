@@ -13,8 +13,10 @@ import Testing
     }
     private final class PlainClass { let v = 0 }
 
-    /// `true` when the two values compare equal under the policy (the version does not rise).
+    /// `true` when the two values compare equal under the policy (the version does not rise). The type's layout descriptor is made
+    /// ready first, as in the warm measurement: a cold first write compares bytes (`ColdLayoutWriteTests`).
     private func equal<V>(_ a: V, _ b: V) -> Bool {
+        _ = compareValues(a, a, options: ComparisonOptions(rawValue: 0x103))
         let graph = Graph()
         let attribute = graph.makeInput(a, comparison: .comparison(.equatableAlways))
         let before = graph.version(of: attribute.id)

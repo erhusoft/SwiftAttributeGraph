@@ -24,6 +24,7 @@
 | Verificación integrada sobre `6c0fca6` | **Debug 973 pruebas, Release 972; 0 fallos; 1 problema conocido (D2).** | `xcrun swift test -c <debug o release> --no-parallel --skip Performance --skip Depth`, una corrida por modo. La diferencia de un caso se debe a `TrackingTests/aGraphKnowsWhichThreadOwnsIt()` bajo `#if DEBUG && !SAG_UNCHECKED` (solo Debug). Además la variante del test de hilo secundario del handler cambia entre modos (`…StopsInDebugBuilds` en Debug, `…CallsTheHandlerOnThatThread` en Release): un caso por modo, sin cambiar el total. Inventario comprobado con `swift test list` más el mismo filtro (`--list-tests` no admite `--no-parallel`). `SAG_UNCHECKED` no aparece en `Package.swift` (búsqueda por texto). |
 | Ciclo de aristas durante cancelación, reglas reanudables y cambios con lector activo (D-L1, α/β/γ, D-L3/E2c) | **Corregido y committeado en `04a1cee`** (`fix: align edge lifecycle across cancelled and running evaluations`). | Suites sin `Performance`/`Depth`: 1024 Debug y 1023 Release, sin fallos; `NativeProbe` 185/185; `ALL` conserva las tres diferencias `ec-only` de la línea base. Ver §6, prioridad 8 y §8. |
 | `Attribute.unsafeOffset(at:as:)` tipado (reemplazo de `ProjectedRule` por `IndirectNode` con rango `(offset, size)`) | **Corregido y committeado en `7a0351f`** (`fix: model typed unsafe offsets as ranged indirects`). | Sonda inicial `o1`–`o21`: 24/25; seguimiento `o1`–`o22`: 25/26, con el único `[DIFF]` `o20b` (lectura fuerte tras invalidar subgrafo fuente, UB nativo y no imitada). El caso `o22` de offset anidado también coincide tras la corrección final. `TypedUnsafeOffsetTests`: 18/18 Debug y Release. Las suites completas, `NativeProbe` y `StressBenchmark` se ejecutaron antes de añadir el caso `o22`; no se repitieron tras esa corrección final. Ver §9. |
+| `VALUES`: primera escritura de un tipo con el descriptor de layout frío (`Attribute(value:)`, modo 3) | **Corregida localmente sin commit (2026-12-03) en su parte determinista; la ventana de carrera de la cola de fondo queda como diferencia aceptada.** | Ghidra (`value_set_internal` `0x1b1a54bb4` → `LayoutDescriptor::fetch` `0x1b1a62c20` → `TypeDescriptorCache::fetch` `0x1b1a62c90` → `drain_queue` `0x1b1a64164`) y matriz de sondas aisladas (9 600 procesos): la primera escritura de un tipo en el proceso compara bytes en el 100 % de los procesos. `ColdLayoutWriteTests` (9) en rojo antes del cambio; tras él `VALUES` baja de 173/176 a 24–28 (Debug) y 28–30 (Release), todas de la ventana de carrera; `ALL` baja de 3 a 0. Ver §11. |
 
 Los resultados anteriores corresponden a pruebas secuenciales con `--no-parallel`. Las sondas de `addInput` corrieron en Debug y Release. Para `RuleContext.update` y `prefetchValue`, las sondas diferenciales también corrieron en Debug y Release. Las suites completas de cada etapa incluyen los cambios previos ya committeados y la corrección de esa etapa.
 
@@ -136,9 +137,10 @@ Cada subsistema enlaza la ruta Swift del motor con la cadena nativa verificada e
 ### 2.9 Comparación, layout y reflexión
 - **Nativo (Ghidra XREFs):**
   - `_AGCompareValues` (`0x1b1a51d24`, llamado desde adaptador Swift `0x1b1a7920c`, que hace OR con `0x100` COW) → `AG::LayoutDescriptor::fetch` (`0x1b1a62c20`, asíncrono salvo bit `0x200`) → `AG::LayoutDescriptor::compare` (`0x1b1a60dfc`, cae a `compare_bytes_top_level` `0x1b1a60f28` si `desc==0`).
+  - Escritura de un valor guardado (`_AGGraphSetValue` → `value_set_internal` `0x1b1a54bb4`; `_AGGraphSetOutputValue` `0x1b1a6e26c`): opciones `type_flags & 3 | 0x80000100`; el descriptor se guarda en el tipo de atributo (`+0x30`) y solo se pide a `LayoutDescriptor::fetch` mientras ese hueco vale 0. `TypeDescriptorCache::fetch` (`0x1b1a62c90`, clave `tipo | (opciones & 0xff)`, una tabla por modo de heap) en un fallo sin el bit `0x200` y con `AG_ASYNC_LAYOUTS` sin definir o `atoi != 0` (leído una vez, `$_0` `0x1b1a6412c`) inserta la clave con valor nulo, encola la construcción (montículo por prioridad) y, si no estaba programado, hace `dispatch_async_f` a la cola global de prioridad *background* con `drain_queue` (`0x1b1a64164`); devuelve 0. `drain_queue` construye con `make_layout` (`0x1b1a62808`) cada entrada aún pendiente y la publica con `insert`, sin umbral de tiempo ni de cuenta. Con descriptor nulo, `compare` (`0x1b1a60dfc`) compara bytes; con descriptor, en modo 3 un tipo `Equatable` obtiene un único `EqualsItem` (`==`). `AG_PREFETCH_LAYOUTS` (por omisión desactivado) adelanta la petición a `intern_type` (`0x1b1a5428c`). `_AGCompareValues` (`0x1b1a51d24`) comparte la entrada de caché con `value_set` cuando el byte bajo de las opciones coincide (`0x103`). Ver §11.
   - `_AGTypeApplyFields` (`0x1b1a51da8`), `_AGTypeApplyFields2` (`0x1b1a51df0`), `_AGTypeGetKind` (`0x1b1a51c7c`), `_AGTypeGetEnumTag` (`0x1b1a51eb4`), `_AGTypeProjectEnumData` (`0x1b1a51f24`), `_AGTypeInjectEnumTag` (`0x1b1a51f94`), `_AGTypeApplyEnumData` (`0x1b1a52004`), `_AGTypeApplyMutableEnumData` (`0x1b1a521d8`), `_AGTuple*` (`0x1b1a4cd4c..0x1b1a4d1dc`).
 - **Motor:**
-  - [CompareValues.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/CompareValues.swift), [ComparisonLayoutCache.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ComparisonLayoutCache.swift), [ComparisonPlan.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ComparisonPlan.swift), [ValueComparator.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValueComparator.swift), [Metadata.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/Metadata.swift), [TupleType.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/TupleType.swift).
+  - [CompareValues.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/CompareValues.swift), [ComparisonLayoutCache.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ComparisonLayoutCache.swift), [ComparisonPlan.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ComparisonPlan.swift), [ValueComparator.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/ValueComparator.swift) (`Cache.nodeType` → `fetchLayoutOnFirstWrite`: la primera comparación de un `NodeType` en modo 3 consulta `ComparisonLayoutCache.fetch(_:synchronously: false)` y se reemplaza por `==`; `NodeBox.store` es el único punto de comparación para inputs y salidas de reglas), [NodeType.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Node/NodeType.swift), [Metadata.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/Metadata.swift), [TupleType.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Comparison/TupleType.swift).
 
 ### 2.10 Indirectos y offsets
 - **Nativo (Ghidra XREFs):**
@@ -189,7 +191,7 @@ Cada subsistema enlaza la ruta Swift del motor con la cadena nativa verificada e
 | `valueState` (reglas 25/8/89, `mutateBody` vs `invalidateValue`) | **Paridad diferencial demostrada** | Observación ejecutada (Bloque 4: 150/150 oráculo + `ver33`) + desensamblado | [CONTINUACION-GPT-BLOQUE4.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/CONTINUACION-GPT-BLOQUE4.md) |
 | `Subgraph`: `intersects`, `forEach`, `update(flags:)`, `addChild` sobre hijo inválido, `parentCount` en inválido, diferimiento (`withoutSubgraphInvalidation`, `withMainThreadHandler`) | **Paridad diferencial demostrada** | Observación ejecutada (`ver6`–`ver17`, fuzzer, Bloque 2, `1a`/`2`) + desensamblado | [CATALOGO-REGLAS-GRAFO.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/CATALOGO-REGLAS-GRAFO.md) |
 | `Graph` callbacks en contextos compartidos (`onUpdate`, `onInvalidation` con handles vivos) | **Paridad diferencial demostrada** | Observación ejecutada (Bloque 5: 23/23 líneas idénticas) | [CONTINUACION-GPT-BLOQUE5-CONTEXTOS-OBSERVADORES.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/CONTINUACION-GPT-BLOQUE5-CONTEXTOS-OBSERVADORES.md) |
-| `Attribute(value:)` con `AG_ASYNC_LAYOUTS=0` (comparación `equatableAlways`) | **Paridad diferencial demostrada** | Observación ejecutada (`CurrentMaster-2026-12-01`: 0/10 000 diffs en Debug y Release) | [classification-summary.json](file:///Users/erhusoft/Frameworks%20Swift/tools/GraphContinuationProbe/Results/CurrentMaster-2026-12-01/classification-summary.json), [HALLAZGOS-VALUES.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/HALLAZGOS-VALUES.md#L880-L890) |
+| `Attribute(value:)` con `AG_ASYNC_LAYOUTS=0` (comparación `equatableAlways`) | **Paridad diferencial demostrada** | Observación ejecutada (`CurrentMaster-2026-12-01`: 0/10 000 diffs en Debug y Release; repetida el 2026-12-03 con el fallo frío determinista: 0/10 000 en Debug y Release, §11) | [classification-summary.json](file:///Users/erhusoft/Frameworks%20Swift/tools/GraphContinuationProbe/Results/CurrentMaster-2026-12-01/classification-summary.json), [HALLAZGOS-VALUES.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/HALLAZGOS-VALUES.md#L880-L890) |
 | `Metadata.forEachField` (`struct`/`enum`/`tuple`), `_AGTypeApplyFields2` | **Paridad diferencial demostrada** | Observación ejecutada (`ver11d`, `ver12d`, `ver13b6–7`) + desensamblado (`0x1b1a51df0`) | [CATALOGO-REGLAS-GRAFO.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/CATALOGO-REGLAS-GRAFO.md#L47) |
 | `Graph.outputValue` / `setOutputValue`, `AnyAttribute` introspección (`valueType`, `_bodyType`, `_bodyPointer`, `indirectDependency`), `Rule.cachedValue` (sin `options`), `compareValues` `0x103`/`0x303` | **Comportamiento respaldado parcialmente** | Medidos en nativo en escenarios dedicados (`o1`–`o11`, `c0`–`c13`, `v1`–`v5`) + pruebas unitarias locales, pero no cubiertos en adaptador diferencial continuo ni todas las aristas/edge cases | [COVERAGE.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/COVERAGE.md) (niveles `M`) |
 | Cascadas de observadores con hijos compartidos y drop de handles (`ver15c2–5`, `ver16c1–4`, `ver17b1–4`) | **Comportamiento respaldado parcialmente** | `ver16c2` y los casos recuperados `ver16c1`/`c3`/`c4` coinciden con el nativo en sus escenarios medidos; los casos `ver15c*` y `ver17b*` no se reejecutaron en esta comprobación. Ver §10. | [ESTADO-GRAFO.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/ESTADO-GRAFO.md) (#10) |
@@ -206,7 +208,8 @@ Cada subsistema enlaza la ruta Swift del motor con la cadena nativa verificada e
 | `Graph.cancelUpdateIfNeeded` (instancia `Void` vs estático `Bool`) y `hasDeadlinePassed` (instancia vs estático ligado a TLS) | **Diferencia confirmada (compilación + ejecución)** | Desensamblado (`_AGGraphCancelUpdateIfNeeded` `0x1b1a6e6a4`, `_AGGraphHasDeadlinePassed` `0x1b1a6cbd0`) y sondas nativas ejecutadas: ambos son estáticos (0 args, TLS `0x1ee768f28`); `cancelUpdateIfNeeded()` retorna `Bool` (`(true,true)` vencido, `(false,false)` futuro, `rc=134` fuera de update); `hasDeadlinePassed` retorna `false` fuera de actualización incluso con `withDeadline(0)` (local retorna `true`) | [Graph+Deadline.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Update/Graph+Deadline.swift#L14-L26) |
 | `RuleContext.attribute` y lecturas explícitas de contexto | **Corregido y committeado**: setter y lector explícito en `a3397d8`; Weak/Optional en `1b608c6`; ciclo de aristas externas en `4e340bc`; opciones y rechazo de lector no directo en `f8f206d`. | Sondas diferenciales Debug/Release para las rutas medidas. Persisten límites de cobertura descritos en §6 y algunas rutas de `AnyRuleContext`. | [RuleContext.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Rule/RuleContext.swift), [AnyRuleContext.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Rule/AnyRuleContext.swift) |
 | `Attribute.unsafeOffset(at:as:)` tipado (modelo `IndirectNode` con rango `(offset, size)`) | **Corregido y committeado en `7a0351f`; paridad verificada en los escenarios medidos** | Ghidra y sondas iniciales `o1`–`o21`: 24/25; seguimiento `o1`–`o22`: 25/26, con el único `o20b` excluido por UB nativo. `TypedUnsafeOffsetTests` (18 pruebas, Debug/Release); los resultados de suites completas y `NativeProbe` 185/185 corresponden a la verificación anterior al caso `o22`. Ver §9. | [Graph+OffsetAttribute.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Attribute/Graph+OffsetAttribute.swift), [AnyAttribute+Introspection.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Sources/SwiftAttributeGraph/Identity/AnyAttribute+Introspection.swift), [TypedUnsafeOffsetTests.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Tests/SwiftAttributeGraphTests/Unit/TypedUnsafeOffsetTests.swift) |
-| Ventana fría asíncrona de `LayoutDescriptor::fetch` (`VALUES` y `ALL` `ec-only`) | **Diferencia aceptada** | Observación ejecutada (`AG_ASYNC_LAYOUTS=0` → 0 diffs) + desensamblado (`0x1b1a62c20`) | [HALLAZGOS-VALUES.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/HALLAZGOS-VALUES.md#L880-L890) (#14) |
+| Primera escritura con descriptor frío (`VALUES` y `ALL` `ec-only`) | **Corregida localmente (parte determinista)** | Desensamblado + matriz de sondas: la primera petición de un tipo falla siempre y compara bytes; el motor lo reproduce (§11) | [ColdLayoutWriteTests.swift](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/Tests/SwiftAttributeGraphTests/Parity/ColdLayoutWriteTests.swift), [ValuesColdLayout-2026-12-03](file:///Users/erhusoft/Frameworks%20Swift/tools/GraphContinuationProbe/Results/ValuesColdLayout-2026-12-03) |
+| Ventana de carrera hasta que `drain_queue` publica el descriptor (`VALUES` `ec-only`, 24–30 semillas por campaña) | **Diferencia aceptada** | Observación ejecutada: las escrituras entre el fallo y la publicación comparan bytes o `==` según cuándo corre la cola de fondo (barrido de retardos, §11); con `AG_ASYNC_LAYOUTS=0` → 0 diffs | §11 (#14) |
 | Reciclaje de páginas/offsets (`PageTable`, `NodeTable`) y frontera de aristas en `forEach`/`cachedValue` | **Diferencia aceptada** | Observación ejecutada (`CACHED`: `1164`, `203605`, `203892`; 80-op: `4863`, `6786`; `ver26` 33/49) | [COVERAGE.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/COVERAGE.md) (#6, #12), [AJUSTE-ESPACIO-ARISTAS.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/AJUSTE-ESPACIO-ARISTAS.md) |
 | Comportamientos indefinidos o fallos sin guardia en nativo: leer atributo muerto (E9), `Rule.attribute`/`context` fuera de regla (E10), `outputValue` fuera de update (E11), `cachedValueIfExists` sin caché previa (E12), señales `-6` vs `-5` | **Diferencia aceptada** | Observación ejecutada (`ver17a0–9`, `c10`, etc.) | [CATALOGO-REGLAS-GRAFO.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/CATALOGO-REGLAS-GRAFO.md#L76-L80) |
 | `Graph.makeInput`/`makeRule` sin `Subgraph.current` (no abortan; sí abortan los constructores Apple `Attribute(...)`) | **Diferencia aceptada** | Pruebas unitarias + especificación explícita | [COVERAGE.md](file:///Users/erhusoft/Frameworks%20Swift/AttributeGraph/COVERAGE.md) (#1) |
@@ -239,6 +242,7 @@ Cada subsistema enlaza la ruta Swift del motor con la cadena nativa verificada e
 9. **D1 `StatefulRule._updateDefault`:** corregida en `92b7ddd`.
 10. **Contadores `updates`/`mainThreadUpdates` dentro del handler principal:** corregidos en `6c0fca6`.
 11. **`requiresMainThread` (`7a814ee`) y `breadthFirstSearch` (`76614d0`):** corregidos y committeados.
+12. **Primera escritura con descriptor de layout frío (`VALUES`/`ALL`):** corregida localmente, sin commit (2026-12-03); ver §11.
 
 ### Diferencias confirmadas pendientes de corrección
 1. **Firmas Swift de `IndirectAttribute` (`IndirectAttribute.swift:34-89`) y `Graph+Deadline.swift:14-26`:** Impiden compilar código idiomático de Apple (`let ind = IndirectAttribute(...); ind.source = ...`, `if Graph.cancelUpdateIfNeeded() { ... }`, `Graph.hasDeadlinePassed` estático).
@@ -248,7 +252,7 @@ Cada subsistema enlaza la ruta Swift del motor con la cadena nativa verificada e
 
 ### Diferencias aceptadas (diseño documentado)
 - **`withMainThreadHandler` desde un hilo secundario en Debug:** el motor se detiene por diseño (`assertOwnThread`, `#if DEBUG && !SAG_UNCHECKED`); el nativo no comprueba el hilo. En Release coincide. Medido en la prioridad 7.
-- **Ventana fría asíncrona de `LayoutDescriptor::fetch` (`#14`):** El motor compara deterministamente sin hilo de fondo en `Attribute(value:)`. Solo afecta contadores `ec` transitorios en el primer arranque; 0 diferencias de valor y 0 diferencias con `AG_ASYNC_LAYOUTS=0`.
+- **Ventana de carrera de `LayoutDescriptor::fetch` (`#14`, acotada el 2026-12-03):** el motor reproduce el fallo determinista de la primera petición de cada tipo y publica el descriptor justo después, lo más pronto que puede hacerlo el nativo; no reproduce cuándo corre la cola de fondo nativa. Las escrituras de ese tipo entre el fallo y la publicación nativa comparan bytes en el nativo y `==` en el motor. Solo afecta contadores `ec`; 0 diferencias de valor y 0 diferencias con `AG_ASYNC_LAYOUTS=0`. Ver §11.
 - **Layout de páginas y reciclaje de slots (`#6`, `#12`):** El motor no replica el empaquetado de bytes interno de páginas de 512 B ni el reutilizado exacto de offsets crudos de `AG::data::table`. Solo observable en el orden entre páginas de `forEach` y en colisiones de IDs reciclados de atributos ya destruidos en caché.
 - **Guardas de seguridad ante UB nativo (`E9`–`E13`):** El motor falla limpiamente con `preconditionFailure` (o retorna `nil` en `cachedValueIfExists` sin tabla previa) donde nativo desreferencia memoria liberada o una clausura nula.
 - **Diferencia de señal en abortos (`SIGABRT`/134 vs `SIGTRAP`/133):** Propia de usar `precondition` de Swift frente a `abort()` de C++.
@@ -265,7 +269,7 @@ Inspeccionando el generador real ([GraphFuzzer.swift](file:///Users/erhusoft/Fra
 | `1164`, `203892` | `CACHED` (40 ops) | Paso 14/15 `cac_get` → paso 17/18 `iv` destruye el subgrafo del input `a1` → paso 37/21 `cac_if` (`Rule.cachedValueIfExists`) → `Graph.existingCachedAttribute` → `SubgraphNodeCache.lookup` (`GFCachedTestRule.==` compara `AttributeID`) | **Diferencia aceptada #6:** al reciclar slots/offsets tras destruir `s1`/`s0`, el nuevo input vivo coincide o no con el ID crudo almacenado en la clave cacheada de un subgrafo distinto (`v=nil` nativo vs `v=4`/`12` motor). | **NO** tiene relación con `AGCachedValueOptions.option1` (en ambos `cac_if` se ejecuta fuera de regla y con `options: []`). |
 | `203605` | `CACHED` (40 ops) | Paso 36 `sf:a2:8` → paso 37 `fe:s0:9:1` (`Subgraph.forEach`) → `SubgraphTable` / `PageTable` (`a2,a5,a3,a0` nativo vs `a5,a3,a2,a0` motor) | **Diferencia aceptada #12:** frontera de páginas de 512 B (`PageTable` + reserva de 320 B de caché): los nodos caen en páginas distintas respecto a nativo, alterando el orden de iteración entre páginas. | **NO** es un fallo de la regla de orden LIFO intra-página ni de `Graph(shared:)`. |
 | `4863`, `6786` | `DEFAULT` (80 ops) | `4863` paso 58.h0 y 61.w1 (`fe:s3:10` / `fe:s0:2`: `a10,a6,a1...` vs `a6,a1,a10...`); `6786` paso 74 (`fe:s2:10`: `a11,a6` vs `a6,a11`) → `Subgraph.forEach` → recorrido por páginas | **Diferencia aceptada #12:** el fuzzer acumula muchas aristas/nodos en 80 ops y cruza frontera de página en distinta posición que nativo ([AJUSTE-ESPACIO-ARISTAS.md](file:///Users/erhusoft/Frameworks%20Swift/docs/AttributeGraph/AJUSTE-ESPACIO-ARISTAS.md)). | **NO** tiene relación con ninguno de los 8 huecos confirmados en §3. |
-| `1447`, `3904`, `202162` y las ~172–179 de `VALUES` | `ALL` y `VALUES` (40 ops) | `val_wr` (`Double` `0.0/-0.0` o `Array` reconstruido) → `val_rd` (`Attribute.value`) → `Graph.setValue` / `AG::Graph::value_set_internal` → `LayoutDescriptor::fetch` (`0x1b1a62c20`) | **Diferencia aceptada #14:** ventana fría asíncrona de `LayoutDescriptor::fetch` (solo `ec=2` vs `ec=1`, valores idénticos; con `AG_ASYNC_LAYOUTS=0` baja a **0/10 000** en Debug y Release). | **NO** tiene relación con huecos algorítmicos del motor. |
+| `1447`, `3904`, `202162` y las ~172–179 de `VALUES` | `ALL` y `VALUES` (40 ops) | `val_wr` (`Double` `0.0/-0.0` o `Array` reconstruido) → `val_rd` (`Attribute.value`) → `Graph.setValue` / `AG::Graph::value_set_internal` → `LayoutDescriptor::fetch` (`0x1b1a62c20`) | **Corregidas en su parte determinista (2026-12-03, §11):** la primera escritura de cada tipo compara bytes en el nativo. `ALL` pasa a 0 y `VALUES` a 24–30 semillas por campaña, todas explicadas por la **diferencia aceptada #14** (ventana de carrera de la cola de fondo; solo `ec`, valores idénticos; con `AG_ASYNC_LAYOUTS=0` **0/10 000** en Debug y Release). | **NO** tiene relación con huecos algorítmicos del motor. |
 
 **Cobertura explícitamente ausente en el fuzzer (sin relación con semillas residuales):**
 - `GraphFuzzer.swift:576` filtra `attrs[src].isCtxB == attrs[dst].isCtxB` → **nunca** ejecuta `addInput` cruzando contextos.
@@ -584,3 +588,110 @@ Esta sección actualiza el estado posterior a las fotografías históricas de §
 - **Adaptación necesaria del probe:** el adapter local usa `SubgraphLease` para reproducir la invalidación al liberar el último dueño. Un primer intento soltando solo `Subgraph` produjo `after=[]` porque el tipo local es un handle de valor y no invalida al salir de alcance; ese intento no se consideró comparación válida. El probe también registra observadores mediante `Subgraph.addObserver`, como el adapter histórico.
 - **Conclusión:** los tres órdenes históricos de notificación coinciden con el nativo en el `HEAD` actual, en Debug y Release (3 repeticiones por modo). Esto cierra esos escenarios concretos; no demuestra paridad de todas las cascadas ni reejecuta `ver15c*`/`ver17b*`.
 - **Artefactos reproducibles:** runner y resultados temporales en `/private/tmp/ag-ver16-rerun-ec87ae9/`; resultados finales en `results4`. No se guardaron artefactos en el repositorio.
+
+## 11. `VALUES`: contrato nativo del descriptor de layout frío — 2026-12-03 (sin commit)
+
+- **Repositorio:** `AttributeGraph`, rama `master`, `HEAD 6ce2a30`, con cambios locales sin commit (lista al final). Binario nativo macOS 15.8.3 (`24H241`), SHA-256 `19ca9b76…`. Fuzzer: misma configuración que §8 y `CurrentMaster-2026-12-01` (`compare.py`, 40 operaciones, 5 000 semillas desde 0 y desde 200 000), con los binarios nativos de la campaña de `6ce2a30` y binarios propios recompilados con `build.py`.
+- **Artefactos:** [ValuesColdLayout-2026-12-03](file:///Users/erhusoft/Frameworks%20Swift/tools/GraphContinuationProbe/Results/ValuesColdLayout-2026-12-03). Contiene las sondas `probes/` (fuentes, matriz y barrido de retardos), el modelo de reproducción `model/` (`sim.py`, `fitfix.py`, conjuntos predichos), el benchmark `bench/`, la campaña final `fuzz-final/` (trazas, registros y suites) y la campaña previa con la variante del flag `fuzz-flag/`. Los scripts conservan las rutas absolutas del scratchpad en el que se ejecutaron; para repetirlos hay que ajustarlas.
+
+### Contrato nativo (Ghidra, leído primero en el pseudocódigo C)
+1. `value_set_internal` (`0x1b1a54bb4`) y `_AGGraphSetOutputValue` (`0x1b1a6e26c`) piden el descriptor solo mientras el hueco `+0x30` del tipo de atributo vale 0. Las opciones son `type_flags & 3 | 0x80000100`; para `Attribute(value:)` dan modo 3 sin el bit síncrono `0x200`.
+2. En un fallo, `TypeDescriptorCache::fetch` (`0x1b1a62c90`) inserta la clave con valor nulo, encola la construcción y devuelve 0. Solo construye en el momento si el bit `0x200` está activo o si `AG_ASYNC_LAYOUTS` vale 0.
+3. Con descriptor nulo, `LayoutDescriptor::compare` (`0x1b1a60dfc`) compara bytes (`compare_bytes_top_level`). Por eso la **primera** escritura de cada tipo en el proceso compara bytes siempre: es determinista y no depende del tiempo.
+4. `drain_queue` (`0x1b1a64164`) corre en la cola global *background* y publica el descriptor sin umbral alguno. Las escrituras siguientes comparan bytes hasta que se publica y después `==` (en modo 3, `make_layout` `0x1b1a62808` da un `EqualsItem` a los tipos `Equatable`). Esta parte depende del planificador.
+5. La caché es del proceso, compartida por todos los grafos. `_AGCompareValues` con opciones `0x103` usa la misma entrada que `value_set`. `AG_PREFETCH_LAYOUTS` (desactivado por omisión) adelanta la petición a `intern_type` (`0x1b1a5428c`).
+
+### Sondas aisladas (procesos nuevos, Debug y Release; 9 600 procesos en la matriz)
+- **Casos:** `±0` en ambos órdenes, NaN con los mismos bits, NaN con bits distintos, `[Int]` reconstruido, y también envueltos en `struct`.
+- **Configuraciones:** frío, precalentado con `compareValues(…, 0x103)`, con `AG_ASYNC_LAYOUTS=0`, con `AG_PREFETCH_LAYOUTS` y con retardos entre escrituras.
+- **Nativo por omisión:**
+  - la primera escritura compara bytes en **140/140** procesos por caso, en Debug y en Release;
+  - una escritura 100 ms después usa `==` en **160/160**;
+  - precalentado y `AG_ASYNC_LAYOUTS=0` usan `==` desde la primera escritura.
+- **Barrido de la segunda escritura (40 procesos por celda, máquina sin carga):**
+
+  | Retardo tras la 1.ª escritura | Debug: segunda escritura fría | Release: segunda escritura fría |
+  |---|---|---|
+  | 0 µs | `[Int]` 37/40, `Double ±0` 11/40, NaN 19/40 | 40/40 en los tres |
+  | 10 µs | `[Int]` 1/40, resto 0/40 | 40/40 en los tres |
+  | 20 µs | 0/40 | 34–39/40 |
+  | ≥ 50 µs | 0/40 | 0–1/40 |
+
+  La ventana existe, varía con la configuración y no se puede fijar. Con `AG_PREFETCH_LAYOUTS` en Debug la primera escritura pasa a ser una carrera (mayoría `==`); en Release sigue fría.
+- **Motor antes del cambio:** `==` en todas las celdas. Con el cambio: primera escritura por bytes y después `==`, y todo `==` con `AG_ASYNC_LAYOUTS=0`.
+
+### Causa confirmada y modelo
+- **Coincidencia común de las semillas:** la primera divergencia sigue siempre a una escritura en la que `==` y la comparación por bytes discrepan (`0.0`/`-0.0`, NaN, arrays con otro buffer).
+- **Simulador:** `model/sim.py` reproduce las escrituras `VALUES`. Con `==` reproduce las 32 583 lecturas `ec` del motor en 10 000 semillas, sin discrepancias.
+- **Conjunto determinista:** solo la primera escritura de cada tipo en frío explica **150 semillas**, presentes en las cuatro corridas históricas (`6ce2a30` y `12-01`, Debug y Release).
+- **Ajuste nativo:** las 700 trazas nativas divergentes encajan con una ventana fría de k ≥ 1 escrituras por tipo, y ninguna semilla observada cae fuera del conjunto «todas las escrituras frías».
+- **Ventana fija:** ninguna ventana fija k reproduce el resto en Debug y Release a la vez (k=1: 24/27/25/30; k=2: 33/13/33/16). Ese resto es temporización.
+
+### Hipótesis
+- **Refutada:** el nativo compara bytes en `Attribute(value:)` (el antiguo modelo `.bitwise`). Tras publicarse el descriptor usa `==`.
+- **Refutada:** la diferencia es solo un artefacto del primer arranque, sin contrato determinista. La primera escritura en frío es determinista: 140/140 procesos.
+- **Refutada:** un umbral de tiempo o de cuenta en `drain_queue`. No existe en el binario, y el barrido muestra que la ventana depende del planificador.
+- **Confirmada:** la primera escritura de cada tipo falla y compara bytes, y después la publicación es asíncrona. El motor reproduce el fallo y publica justo después, que es lo más pronto que puede hacerlo el nativo.
+
+### Pruebas y cambios
+- **Pruebas primero:** `Parity/ColdLayoutWriteTests.swift`, 9 pruebas con un tipo propio cada una.
+  - **Casos:** `±0` en ambos órdenes, NaN con los mismos bits, NaN con bits distintos, array reconstruido, precalentado con `compareValues(0x103)`, caché compartida entre grafos, tipos reales del fuzzer en un proceso nuevo (prueba de salida) y `AG_ASYNC_LAYOUTS=0` (prueba de salida).
+  - **Rojo antes del cambio:** 6 pruebas con 8 incidencias en Debug y en Release; los 3 controles pasaron.
+  - **Expectativas sin cambiar:** `EquatableAlwaysTests` y `AppleCreationAPITests.aValueAttributeUsesEquatableAlwaysForWrites` suponían un descriptor caliente. Ahora lo precalientan con `compareValues(…, 0x103)`, como la medición nativa en caliente.
+- **Producción, cambio mínimo:**
+  - **Sin desactivar el trabajo asíncrono, sin semillas fijas ni retardos:**
+    - `ComparisonLayoutCache.fetch` devuelve «no listo» en el primer fallo, salvo que se pida de forma síncrona o que `AG_ASYNC_LAYOUTS` valga 0. La variable se lee con `getenv`/`atoi`, una vez por proceso, como el nativo; con `ProcessInfo.environment` la primera escritura costaba ~85 µs.
+    - `ValueComparator.Cache.nodeType` instala en el `NodeType` de modo 3 una comparación de un solo uso (`fetchLayoutOnFirstWrite`). Consulta la caché, se reemplaza por `==` y compara bytes si hubo fallo, igual que el nativo guarda el descriptor en `+0x30`.
+  - **`NodeType.isEqual`:** pasa a `var`, con `@exclusivity(unchecked)` fuera de Debug, igual que `runClosureRule`.
+  - **Variante descartada:** una primera versión dejaba el envoltorio permanente con un flag. Costaba unos 7 ns por escritura (tabla siguiente) y se reemplazó.
+
+### Resultados del fuzzer (motor final; nativos de `6ce2a30`)
+
+| Configuración | `VALUES` (3 campañas) | Con `AG_ASYNC_LAYOUTS=0` | `ALL` | `CACHED` | `DEFAULT`, `INDIRECT`, `RESUMABLE`, `CANCEL` |
+|---|---|---|---|---|---|
+| Debug | 24 / 25 / 28 (antes 173) | 0 | 0 (antes 3) | 3: `1164`, `203605`, `203892`, trazas idénticas byte a byte a las de `6ce2a30` | 0 |
+| Release | 29 / 30 / 28 (antes 176) | 0 | 0 (antes 3) | 3, idénticas byte a byte | 0 |
+
+- **Cuatro campañas previas** con la variante del flag (mismo comportamiento observable): Debug 22/29/25/24 y Release 27/26/23/25.
+- **Las 3 semillas que deja de dar `ALL`** (`1447`, `3904`, `202162`) eran la primera escritura de un `[Int]` reconstruido; no se tocó `ALL`.
+- **Clasificación de cada diferencia restante,** en las 7 campañas por configuración, con `model/fitfix.py`:
+  - el motor coincide con el modelo de fallo en la primera escritura (k=1) en el **100 %**;
+  - el nativo encaja con una ventana k ≥ 2 en algún tipo en el **100 %**;
+  - ninguna cae fuera del conjunto «todas frías».
+- **Semillas que desaparecen y que persisten:**
+  - de las 150 deterministas, **147 desaparecen en todas las corridas** de cada configuración;
+  - las 2–3 que reaparecen (`2238`, `203700`, `204860` en Debug; `3067` y `203700` en Release) lo hacen porque el nativo tuvo k ≥ 2 en esa corrida;
+  - la unión de semillas restantes es de 37 en Debug y 36 en Release, y las presentes en las tres corridas finales son 15 y 21.
+
+### Suites (árbol final)
+- Sin `Performance|Depth`, `--no-parallel`: **Debug 1051 y Release 1050, sin fallos**. Persisten las 2 incidencias conocidas previas (`ChangedWhileRunningTests` `invalidate.Any` i=40 y `RuleInitialValueTests`, D2).
+- `Performance|Depth` en Release: **52/52**.
+- Pruebas focalizadas (`ColdLayoutWriteTests`, `EquatableAlwaysTests`, `AppleCreationAPITests`, `CompareValuesTests`): **35/35** en Debug y en Release.
+
+### Coste medido (Release; ejecutable `bench/WB`; 15 rondas intercaladas base/arreglo; medianas)
+
+| Escenario | Base `6ce2a30` | Arreglo final | Variante con flag (descartada) |
+|---|---|---|---|
+| `Double` escritura que cambia | 77,20 ns | 78,28 ns (+1,4 %) | 85,78 ns (+9,8 %) |
+| `Double` escritura igual | 33,62 ns | 33,97 ns (+1,0 %) | 41,28 ns (+21,1 %) |
+| `Int` escritura que cambia / igual | 77,58 / 33,95 ns | 78,57 / 34,28 ns (+1,3 / +1,0 %) | +10,0 / +20,8 % |
+| `[Int]` igual en otro buffer | 111,28 ns | 112,00 ns (+0,7 %) | +6,0 % |
+| Crear input y escribir | 595,08 ns | 594,11 ns (−0,2 %) | +3,2 % |
+| 1.ª escritura de `Double` en proceso nuevo (300 procesos) | 1,58 µs (p90 1,75) | 6,69 µs (p90 7,25) | 7,08 µs |
+| 2.ª escritura de `Double` | 125 ns | 333 ns | 458 ns |
+| 1.ª / 2.ª escritura de `[Int]` (segundo tipo) | 459 / 125 ns | 875 / 333 ns | 875 / 417 ns |
+
+- El coste frío es único por proceso, unos 5 µs en total: la caché compartida, el lock y `getenv` se inicializan en la primera escritura, y la primera llamada a `==` se traslada a la segunda escritura.
+- El camino caliente queda en +0,3 a +1 ns. No se repitió `StressBenchmark`.
+
+### Limitaciones
+- No se reproduce la ventana de carrera nativa. Las 24–30 semillas restantes por campaña dependen de cuándo corre la cola *background* y quedan como diferencia aceptada #14.
+- No se modelan `AG_PREFETCH_LAYOUTS` ni el modo 2 de salidas de reglas con tipos no POD (también frío en el nativo, sin cobertura del fuzzer). El modelo de caché del motor se indexa solo por tipo; el nativo usa el tipo y el byte bajo de las opciones.
+- La matriz se ejecutó en parte con compilaciones en paralelo; las celdas de carrera se repitieron después con la máquina en reposo (barrido anterior).
+- En Release, los literales de array repetidos del generador comparten un buffer inmortal, lo que reduce las semillas de `[Int]`.
+- No se ejecutaron las suites de `SwiftUICore` ni `SwiftUI`, ni se compiló en Windows. `ComparisonLayoutCache` importa `ucrt` para `getenv`/`atoi` en Windows, sin verificar.
+- **Estado de Git** (sin commit ni push):
+  - modificados `Sources/SwiftAttributeGraph/Comparison/ComparisonLayoutCache.swift`, `Comparison/ValueComparator.swift`, `Node/NodeType.swift`, `Tests/…/Parity/EquatableAlwaysTests.swift` y `Tests/…/Unit/AppleCreationAPITests.swift`;
+  - nuevo `Tests/…/Parity/ColdLayoutWriteTests.swift`;
+  - más esta auditoría;
+  - `git diff --check` limpio.
