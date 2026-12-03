@@ -75,6 +75,11 @@ struct InputEdge {
             flags = (flags & ~Self.modes) | seenModes
         }
         changed = false
+        // An external read made while this run was active (`recordExternalRead` from a nested rule) set these for "the next
+        // run"; native clears the edge bits `0x8`/`0x10` when the current run ends (`UpdateStack::update`), so they end here.
+        // Between runs they are already clear: `beginRun` consumes them.
+        keepForNextPrune = false
+        forcedChanged = false
     }
     /// The position of this node (the consumer) in `outputs[source]`. Kept up to date by `removeOutput`
     /// (swap-with-last) so edge removal is O(1) instead of O(degree). Set by `recordRead`.

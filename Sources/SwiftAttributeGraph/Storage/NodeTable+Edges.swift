@@ -26,7 +26,9 @@ extension NodeTable {
                     if edge.checksBeforePrefetch { changed = true }
                     if edge.prefetchesSource { return (i, changed) }
                 }
-                if versions[source] != edge.seenVersion { changed = true }
+                // `forcedChanged`: an edge added while the node waits on the stack (native `add_input` copies the reader's dirty
+                // bit into the edge, and the scan treats that bit as a change).
+                if versions[source] != edge.seenVersion || edge.forcedChanged { changed = true }
                 i += 1
             }
             return (i, changed)

@@ -781,6 +781,7 @@ extension Graph {
                         push(edge.source)
                         continue outer
                     }
+                    if edge.forcedChanged { mustRun = true }
                     if s.table.versions[source] != edge.seenVersion {
                         if s.edgeComparators[node]?[edge.source] != nil || hasOffsetInChain(edge.source) {
                             if s.stickyChangedEdges[node]?.contains(edge.source) == true {
@@ -1007,16 +1008,32 @@ extension Graph {
     }
 
     /// Records the edge `source -> reader` for a reader that is not the node that is evaluating (`input_value_ref_slow` →
-    /// `add_input`). A new edge of a reader that is dirty at that moment starts changed (native copies the reader's dirty bit into
-    /// the edge); an existing edge keeps its state: a repeated read only marks it used. Returns whether the edge is changed now
-    /// (its source moved since the version it saw, or it was flagged), or `nil` when the reader is not a rule and no edge exists.
+    /// `add_input`). Native marks the edge used (bit `0x10`) and returns its changed bit `0x8`; both last until the reader's next
+    /// run ends, which is the current run when the reader's body is active in an upper frame (`UpdateStack::update`).
+    ///
+    /// - A new edge starts changed only if the reader is dirty at that moment (native copies the reader's dirty bit into the
+    ///   edge), both for the next run (`forcedChanged`) and for the rest of a run already under way (`changed`).
+    /// - An existing edge is kept for the reader's next prune (D-N2); its version and changed state are left alone.
+    /// - The result is the edge's changed state: `changed` during an active run of the reader (its own read may already have
+    ///   moved `seenVersion`; D-N3), or a source moved since the version it saw / a flag for the next run.
+    ///
+    /// Between runs `changed` is false (`finishRun` clears it), so it only counts while the reader's run is under way.
+    /// Returns `nil` when the reader is not a rule and no edge exists.
     @discardableResult
     func recordExternalRead(of source: UInt32, by reader: UInt32) -> Bool? {
         let r = Int(reader)
         guard table.state[r] & NodeState.isRule != 0 else { return nil }
         let newEdgeIndex = recordRead(of: source, by: reader, keepForNextPrune: true)
-        if let position = newEdgeIndex, table.state[r] & NodeState.dirty != 0 {
-            table.inputs[r][position].forcedChanged = true
+        // Native `add_input` calls `reset_update` when the reader is on an update stack: every stack entry of the reader
+        // restarts its input scan from the first edge, so the new edge is seen even if it sorts before the cursor.
+        if newEdgeIndex != nil, table.state[r] & NodeState.evaluating != 0 {
+            let s = storage
+            for f in s.frames.indices where s.frames[f].node == reader && s.frames[f].next > 0 { s.frames[f].next = 0 }
+        }
+        if let position = newEdgeIndex {
+            let dirty = table.state[r] & NodeState.dirty != 0
+            table.inputs[r][position].forcedChanged = dirty
+            table.inputs[r][position].changed = dirty
         }
         let edges = table.inputs[r]
         var low = 0, high = edges.count
@@ -1024,7 +1041,9 @@ extension Graph {
             let mid = (low + high) >> 1
             let midSource = edges[mid].source
             if midSource == source {
-                return table.versions[Int(source)] != edges[mid].seenVersion || edges[mid].forcedChanged
+                if newEdgeIndex == nil { table.inputs[r][mid].keepForNextPrune = true }
+                let edge = edges[mid]
+                return edge.changed || table.versions[Int(source)] != edge.seenVersion || edge.forcedChanged
             }
             if midSource < source { low = mid + 1 } else { high = mid }
         }

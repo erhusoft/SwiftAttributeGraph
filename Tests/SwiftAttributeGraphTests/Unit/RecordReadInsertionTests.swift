@@ -41,7 +41,10 @@ import Testing
         #expect(f.graph.table.outputs[Int(f.low.id.index)] == [f.reader.id.index])
         let e = edge(f.graph, reader: f.reader, source: f.low)
         #expect(e?.keepForNextPrune == true)
-        #expect(e?.changed == true)
+        // The reader is clean (it just ran): native `add_input` copies its dirty bit, so the new edge is not changed
+        // (`RuleContextExplicitReaderMatrixTests` `other/clean/n`: `changed = false`).
+        #expect(e?.changed == false)
+        #expect(e?.forcedChanged == false)
         let sources = f.graph.table.inputs[Int(f.reader.id.index)].map(\.source)
         #expect(sources == sources.sorted())
         // positionInOutputs must point at the reader.
