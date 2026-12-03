@@ -250,13 +250,26 @@ extension Graph {
         }
         // A context that names another attribute than the one that is evaluating: native `_AGGraphGetInputValue` adds the edge to the
         // attribute the context holds and reports the edge's own changed bit (measured with `RuleContext` and `AnyRuleContext`).
+        // Native `input_value_ref_slow` stores `options & 1` in the edge and passes it to `add_input`: the edge does not bring a dirty
+        // source up to date before the reader runs (`UpdateStack::update`; probe `lim`, family `o`).
+        let unprefetched = options.contains(.inputOptionsUnprefetched)
         let value: Value
         var flags: AGChangedValueFlags
         if consumer != evaluatingNode {
+            requireDirectReader(consumer)
             value = withoutUpdate { self.value(of: attribute, options: readOptions) }
-            flags = (recordExternalRead(of: attribute.id.index, by: consumer) ?? true) ? .changed : []
+            flags = (recordExternalRead(of: attribute.id.index, by: consumer, unprefetched: unprefetched) ?? true) ? .changed : []
         } else {
-            value = self.value(of: attribute, options: readOptions)
+            let source = attribute.id.index
+            let versionBefore = unprefetched ? table.versions[Int(source)] : 0
+            if unprefetched, let box = beginRead(attribute.id, unprefetched: true) {
+                value = finishRead(box, as: Value.self)
+                // The source of an unprefetched edge can still be dirty when the reader's run begins and change while the body reads
+                // it: native `mark_changed` then sets the changed bit `0x8` of the reader's edge, which this run reports.
+                if table.versions[Int(source)] != versionBefore { setInputChanged(of: consumer, source: source) }
+            } else {
+                value = self.value(of: attribute, options: readOptions)
+            }
             flags = (inputChanged(of: consumer, source: attribute.id.index) ?? true) ? .changed : []
         }
         if options.contains(.inputOptionsSyncMainRef),
@@ -957,6 +970,26 @@ extension Graph {
 
     // MARK: What changed (for stateful rules)
 
+    /// Native `_AGGraphGetInputValue` (`0x1b1a6d834`) stops the program when the reader of a read without option bit `4` is the
+    /// identifier of an indirect or offset attribute (`"non-direct attribute id: %u"`), before it looks for the edge. The node that
+    /// is evaluating is always direct, so only a reader named by a context reaches this check.
+    func requireDirectReader(_ node: UInt32) {
+        precondition(table.state[Int(node)] & NodeState.indirect == 0 && !table.box(at: node).isOffsetAttribute,
+                     "non-direct attribute id: \(node)")
+    }
+
+    /// Marks the edge from `source` into `node` as changed for the rest of the current run, if it exists.
+    func setInputChanged(of node: UInt32, source: UInt32) {
+        let n = Int(node)
+        var low = 0, high = table.inputs[n].count
+        while low < high {
+            let mid = (low + high) >> 1
+            let midSource = table.inputs[n][mid].source
+            if midSource == source { table.inputs[n][mid].changed = true; return }
+            if midSource < source { low = mid + 1 } else { high = mid }
+        }
+    }
+
     /// Whether the edge from `source` into `node` was changed when the node's run began; `nil` if there is no such edge.
     @inline(__always)
     @usableFromInline
@@ -1002,6 +1035,7 @@ extension Graph {
     /// as usual; another reader gets the edge, as `inputValue(of:for:)` does.
     func contextValue<Value>(of attribute: Attribute<Value>, for consumer: UInt32) -> Value {
         if consumer == evaluatingNode || consumer == Graph.noNode { return value(of: attribute) }
+        requireDirectReader(consumer)
         let result = withoutUpdate { value(of: attribute) }
         recordExternalRead(of: attribute.id.index, by: consumer)
         return result
@@ -1018,12 +1052,13 @@ extension Graph {
     ///   moved `seenVersion`; D-N3), or a source moved since the version it saw / a flag for the next run.
     ///
     /// Between runs `changed` is false (`finishRun` clears it), so it only counts while the reader's run is under way.
-    /// Returns `nil` when the reader is not a rule and no edge exists.
+    /// `unprefetched` (option bit `1`) is stored in the edge as native `add_input` does. Returns `nil` when the reader is not a rule and
+    /// no edge exists.
     @discardableResult
-    func recordExternalRead(of source: UInt32, by reader: UInt32) -> Bool? {
+    func recordExternalRead(of source: UInt32, by reader: UInt32, unprefetched: Bool = false) -> Bool? {
         let r = Int(reader)
         guard table.state[r] & NodeState.isRule != 0 else { return nil }
-        let newEdgeIndex = recordRead(of: source, by: reader, keepForNextPrune: true)
+        let newEdgeIndex = recordRead(of: source, by: reader, keepForNextPrune: true, unprefetched: unprefetched)
         // Native `add_input` calls `reset_update` when the reader is on an update stack: every stack entry of the reader
         // restarts its input scan from the first edge, so the new edge is seen even if it sorts before the cursor.
         if newEdgeIndex != nil, table.state[r] & NodeState.evaluating != 0 {
