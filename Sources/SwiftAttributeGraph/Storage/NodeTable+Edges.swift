@@ -13,8 +13,8 @@ extension NodeTable {
     /// Scans the input edges of node `n` from `start` for the update stack, for a node with no partial edge comparator
     /// and a graph with no offset attribute (so a changed version always means "must run").
     ///
-    /// Returns the index of the first edge whose source is dirty (or the edge count when there is none) and whether an
-    /// edge before it saw a different version of its source.
+    /// Returns the index of the first dirty input to prefetch (or the edge count) and whether an earlier input changed
+    /// or is dirty and unprefetched.
     func scanInputs(of n: Int, from start: Int) -> (stop: Int, changed: Bool) {
         inputs[n].withUnsafeBufferPointer { edges in
             var changed = false
@@ -22,7 +22,10 @@ extension NodeTable {
             while i < edges.count {
                 let edge = edges[i]
                 let source = Int(edge.source)
-                if state[source] & NodeState.dirty != 0 { return (i, changed) }
+                if state[source] & NodeState.dirty != 0 {
+                    if edge.checksBeforePrefetch { changed = true }
+                    if edge.prefetchesSource { return (i, changed) }
+                }
                 if versions[source] != edge.seenVersion { changed = true }
                 i += 1
             }
@@ -48,7 +51,7 @@ extension NodeTable {
     /// Marks the edge from `source` into node `consumer` as read, with the current version of `source`.
     ///
     /// Returns `nil` when the edge existed, or the index (ascending `source` order) where the new edge goes.
-    mutating func markRead(of source: UInt32, by consumer: Int) -> Int? {
+    mutating func markRead(of source: UInt32, by consumer: Int, unprefetched: Bool) -> Int? {
         // Appending at the end is the common case for a new edge: rules usually read in ascending slot order.
         let count = inputs[consumer].count
         if count == 0 { return 0 }
@@ -58,7 +61,7 @@ extension NodeTable {
             let lastSource = edges[lastIndex].source
             if lastSource < source { return count }
             if lastSource == source {
-                edges[lastIndex].read = true
+                edges[lastIndex].recordRead(unprefetched: unprefetched)
                 edges[lastIndex].seenVersion = version
                 return nil
             }
@@ -69,7 +72,7 @@ extension NodeTable {
                 if edges[mid].source < source { low = mid + 1 } else { high = mid }
             }
             if edges[low].source == source {
-                edges[low].read = true
+                edges[low].recordRead(unprefetched: unprefetched)
                 edges[low].seenVersion = version
                 return nil
             }
@@ -77,13 +80,13 @@ extension NodeTable {
         }
     }
 
-    /// When every input edge of node `n` was read in the run that just ended, clears their `changed` bit and returns
-    /// `true`. Otherwise changes nothing and returns `false`, so the caller prunes edge by edge.
+    /// When every input edge of node `n` was read in the run that just ended, clears their `changed` bit, drops unused
+    /// options and returns `true`. Otherwise changes nothing and returns `false`, so the caller prunes edge by edge.
     mutating func keepAllInputsIfAllRead(of n: Int) -> Bool {
         if inputs[n].isEmpty { return true }
         return inputs[n].withUnsafeMutableBufferPointer { edges in
             for edge in edges where !edge.read { return false }
-            for i in edges.indices { edges[i].changed = false }
+            for i in edges.indices { edges[i].finishRun() }
             return true
         }
     }

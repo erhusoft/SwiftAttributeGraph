@@ -55,7 +55,7 @@ extension Graph {
                 localStack.append(dependent)
             }
         }
-        let skipsNoEdge = edgeComparators.isEmpty && offsetIndirects.isEmpty
+        let skipsNoEdge = edgeComparators.isEmpty && offsetIndirects.isEmpty && indirectRanges.isEmpty
         while let node = localStack.popLast() {
             let n = Int(node)
             let state = table.state[n]
@@ -82,7 +82,7 @@ extension Graph {
             }
             for dependent in table.outputs[n] {
                 if table.state[Int(dependent)] & NodeState.indirect == 0,
-                   (edgeComparators[dependent]?[node] != nil || hasOffsetInChain(node)),
+                   edgeComparators[dependent]?[node] != nil,
                    stickyChangedEdges[dependent]?.contains(node) != true {
                     continue
                 }
@@ -101,7 +101,7 @@ extension Graph {
     private func drainDirtyStack() {
         // Without partial edge comparators or offset attributes no edge is ever skipped, so the common case pays no
         // dictionary lookup per edge. Marking dirty runs no user code, so neither can appear during the drain.
-        let skipsNoEdge = edgeComparators.isEmpty && offsetIndirects.isEmpty
+        let skipsNoEdge = edgeComparators.isEmpty && offsetIndirects.isEmpty && indirectRanges.isEmpty
         while let node = dirtyStack.popLast() {
             let n = Int(node)
             let state = table.state[n]
@@ -117,7 +117,7 @@ extension Graph {
             }
             for dependent in table.outputs[n] {
                 if table.state[Int(dependent)] & NodeState.indirect == 0,
-                   (edgeComparators[dependent]?[node] != nil || hasOffsetInChain(node)),
+                   edgeComparators[dependent]?[node] != nil,
                    stickyChangedEdges[dependent]?.contains(node) != true {
                     continue
                 }

@@ -12,7 +12,8 @@ public struct IndirectAttribute<Value>: Hashable, Equatable {
 
     /// Creates an indirect attribute targeting `source`.
     public init(source: Attribute<Value>) {
-        self.attribute = source.createIndirect()
+        // Native `IndirectAttribute.init(source:)` (`0x1b1a79268`) calls `AGGraphCreateIndirectAttribute2` with the size of `Value`.
+        self.attribute = source.createIndirect(size: MemoryLayout<Value>.size)
     }
 
     /// Creates an indirect attribute from an existing indirect `Attribute<Value>`.

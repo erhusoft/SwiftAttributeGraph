@@ -53,7 +53,7 @@ extension Graph {
     /// Inside a rule the read is recorded as a dependency of that rule.
     ///
     /// The generic part is inlined into the caller so it is specialized for `Value`: the rest of the read is the
-    /// non-generic ``beginRead(_:)`` (see there for why).
+    /// non-generic ``beginRead(_:unprefetched:)`` (see there for why).
     @inlinable
     public func value<Value>(of attribute: Attribute<Value>) -> Value {
         guard let box = beginRead(attribute.id) else { return readIndirect(attribute) }
@@ -68,7 +68,7 @@ extension Graph {
     /// the `batch-writes` profile [O]. Keeping the generic part tiny and `@inlinable` lets the caller's specialization
     /// do it with static types.
     @usableFromInline
-    func beginRead(_ id: AttributeID) -> NodeBox? {
+    func beginRead(_ id: AttributeID, unprefetched: Bool = false) -> NodeBox? {
         assertOwnThread()
         let s = storage
         if let running = ThreadLocalGraph.current() {
@@ -83,7 +83,11 @@ extension Graph {
         if s.hasAnyPendingUpdateCallback, isCountedRule(index) {
             flushUpdateCallbackIfReady()
         }
-        return beginValidatedRuleRead(index: index, n: n)
+        return beginValidatedRuleRead(index: index, n: n, unprefetched: unprefetched)
+    }
+
+    func readCachedValue<Value>(of attribute: Attribute<Value>, options: AGCachedValueOptions) -> Value {
+        finishRead(beginRead(attribute.id, unprefetched: !options.contains(.option1)).unsafelyUnwrapped, as: Value.self)
     }
 
     /// The generic slow path of ``value(of:)`` for an indirect attribute (or a dead one, which stops the program).
@@ -113,7 +117,7 @@ extension Graph {
     }
 
     @inline(__always)
-    func beginValidatedRuleRead(index: UInt32, n: Int) -> NodeBox {
+    func beginValidatedRuleRead(index: UInt32, n: Int, unprefetched: Bool = false) -> NodeBox {
         let s = storage
         s.readEpoch &+= 1
         let state = s.table.state[n]
@@ -137,7 +141,7 @@ extension Graph {
             update(index)
             if nests { s.nestedUpdateDepth &-= 1 }
         }
-        if s.evaluatingNode != Graph.noNode { recordRead(of: index) }
+        if s.evaluatingNode != Graph.noNode { recordRead(of: index, by: s.evaluatingNode, unprefetched: unprefetched) }
         return s.table.box(at: index)
     }
 
@@ -435,8 +439,8 @@ extension Graph {
     /// Whether `attribute` currently holds a computed or initial value (`Attribute.hasValue` in native
     /// AttributeGraph).
     ///
-    /// Inputs and indirect attributes always report `true`; rules report `false` until they have completed their first
-    /// evaluation.
+    /// Inputs always report `true`; rules report `false` until they have completed their first evaluation. An indirect or offset
+    /// attribute has a non-direct identifier, which stops the program as natively; ask its source instead.
     public func hasValue<Value>(of attribute: Attribute<Value>) -> Bool {
         hasValue(of: attribute.erased)
     }
@@ -446,6 +450,10 @@ extension Graph {
     public func hasValue(of attribute: AnyAttribute) -> Bool {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "hasValue(of:): the attribute is dead")
+        // Native `_AGGraphHasValue` (`0x1b1a6d7a0`) stops the program for a non-direct identifier (`tst w0,#3`): the one of an indirect or of an
+        // offset attribute. `IndirectAttribute.source` is the attribute to ask.
+        precondition(table.state[Int(attribute.id.index)] & NodeState.indirect == 0 && !table.box(at: attribute.id.index).isOffsetAttribute,
+                     "hasValue(of:): non-direct attribute id: \(attribute.id.index)")
         return table.state[Int(attribute.id.index)] & NodeState.hasValue != 0
     }
 
@@ -673,9 +681,9 @@ extension Graph {
 
     /// Brings a dirty node up to date with an explicit stack: no recursion that depends on the graph's depth.
     ///
-    /// A dirty node verifies all its previous input edges in ascending attribute index order, bringing dirty rules up
-    /// to date first. Only then, if any input's version differs from the one it saw (or the node never ran or lost an
-    /// input), does its own rule run. If no input changed, the rule is skipped and the node is marked clean.
+    /// A dirty node verifies its previous input edges in ascending attribute index order. It updates dirty prefetched
+    /// inputs first and treats a dirty unprefetched input as a reason to run. Its rule also runs if a version changed,
+    /// the node never ran, or an input was lost. Otherwise the rule is skipped and the node is marked clean.
     ///
     /// A rule that reads an input it did not read before reaches this function again from inside the rule; that
     /// nested call still uses the native stack and is the documented limit that M4 removes.
@@ -725,7 +733,7 @@ extension Graph {
             var i = Int(s.frames[top].next)
             // Common case: no partial edge comparator on this node and no offset attribute in the graph, so any changed
             // version means "must run" and the scan needs no dictionary lookup.
-            if s.offsetIndirects.isEmpty && (s.edgeComparators.isEmpty || s.edgeComparators[node] == nil) {
+            if s.offsetIndirects.isEmpty && s.indirectRanges.isEmpty && (s.edgeComparators.isEmpty || s.edgeComparators[node] == nil) {
                 var scan = s.table.scanInputs(of: n, from: i)
                 if scan.changed { mustRun = true }
                 // Native `UpdateStack::update` does not bring up to date an input whose subgraph waits to be invalidated: it counts it as
@@ -747,7 +755,8 @@ extension Graph {
                     let edge = s.table.inputs[n][i]
                     let source = Int(edge.source)
                     if s.table.state[source] & NodeState.dirty != 0 {
-                        if Graph.isSkippedInput(s.table, s.subgraphs, edge.source) {
+                        if edge.checksBeforePrefetch { mustRun = true }
+                        if !edge.prefetchesSource || Graph.isSkippedInput(s.table, s.subgraphs, edge.source) {
                             mustRun = true
                             i += 1
                             continue
@@ -854,8 +863,15 @@ extension Graph {
         }
 
         s.recalculationCount &+= 1
+        // Native `mark_changed` compares the range of an offset edge (or a typed comparator) whenever a value is stored,
+        // also the one a rule just computed, not only the one written to an input.
+        let oldValueForEdges: Any? = hasPartialEdgeComparison && s.table.state[n] & NodeState.hasValue != 0
+            ? s.table.box(at: node).boxedValue() : nil
         var changed = s.table.box(at: node).evaluate(in: self, node: node)
         if !s.outputWrites.isEmpty, s.outputWrites.remove(node) != nil { changed = true }
+        if changed, let oldValueForEdges, let newValue = s.table.box(at: node).boxedValue() {
+            evaluateEdgeComparators(for: node, oldValue: oldValueForEdges, newValue: newValue)
+        }
 
         s.activeSubgraph = previousSubgraph
         if swapsGraph { ThreadLocalGraph.set(previousGraph) }
@@ -941,9 +957,17 @@ extension Graph {
     }
 
     /// Whether any input edge of `node` was changed, ignoring `excluded`.
+    ///
+    /// Every edge the scan visits counts as read, so the end-of-run pruning keeps it; the scan stops at the first changed
+    /// edge that is not excluded, so later edges are not marked (native `Graph::any_inputs_changed`, `0x1b1a5741c`, sets edge
+    /// bit `0x10` before testing the changed bit `0x8`).
     @usableFromInline func anyInputChanged(of node: UInt32, excluding excluded: [UInt32]) -> Bool {
         let n = Int(node)
-        for edge in table.inputs[n] where edge.changed && !excluded.contains(edge.source) { return true }
+        for i in table.inputs[n].indices {
+            table.inputs[n][i].read = true
+            let edge = table.inputs[n][i]
+            if edge.changed && !excluded.contains(edge.source) { return true }
+        }
         return false
     }
 
@@ -967,10 +991,11 @@ extension Graph {
         recordRead(of: source, by: evaluatingNode)
     }
 
-    @usableFromInline func recordRead(of source: UInt32, by consumerNode: UInt32, keepForNextPrune: Bool = false) {
+    @usableFromInline func recordRead(of source: UInt32, by consumerNode: UInt32,
+                                     keepForNextPrune: Bool = false, unprefetched: Bool = false) {
         let consumer = Int(consumerNode)
         precondition(source != consumerNode, "a rule cannot read itself")
-        guard let low = table.markRead(of: source, by: consumer) else { return }
+        guard let low = table.markRead(of: source, by: consumer, unprefetched: unprefetched) else { return }
         let version = table.versions[Int(source)]
 
         // New edge, appended or inserted in the middle: the same bookkeeping for both. The reader is always
@@ -979,8 +1004,9 @@ extension Graph {
         // native probe of its own.
         table.outputs[Int(source)].append(consumerNode)
         let position = UInt32(table.outputs[Int(source)].count - 1)
-        table.addInput(InputEdge(source: source, seenVersion: version, read: true, keepForNextPrune: keepForNextPrune,
-                                 changed: true, positionInOutputs: position), at: low, of: consumer)
+        let edge = InputEdge(source: source, seenVersion: version, keepForNextPrune: keepForNextPrune,
+                             positionInOutputs: position, unprefetched: unprefetched)
+        table.addInput(edge, at: low, of: consumer)
         if subgraphs.context(of: table.owner(at: consumerNode)) != subgraphs.context(of: table.owner(at: source)) {
             table.state[consumer] |= NodeState.hasCrossContextInput
         }
@@ -996,7 +1022,7 @@ extension Graph {
             let edge = table.inputs[n][readIndex]
             if edge.read {
                 var kept = edge
-                kept.changed = false
+                kept.finishRun()
                 table.inputs[n][writeIndex] = kept
                 writeIndex += 1
             } else {

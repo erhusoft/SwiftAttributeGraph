@@ -1,5 +1,4 @@
-/// Options of ``Rule/cachedValue(options:owner:)`` (`AGCachedValueOptions` in native AttributeGraph). The bits are defined
-/// by the native header; their effect was not measured: all five behaved like `[]` in the oracle (scenario `c8`).
+/// Options of ``Rule/cachedValue(options:owner:)`` (`AGCachedValueOptions` in native AttributeGraph).
 public struct AGCachedValueOptions: OptionSet, Sendable {
     /// The raw option bits.
     public let rawValue: UInt32
@@ -7,7 +6,7 @@ public struct AGCachedValueOptions: OptionSet, Sendable {
     /// Creates the options from their raw bits.
     public init(rawValue: UInt32) { self.rawValue = rawValue }
 
-    /// Native option bit 0 (`1 << 0`); no effect was measured (oracle scenarios `c8`, `c8b`).
+    /// Prefetches a dirty cached input before its reader runs, allowing an unchanged value to skip the reader.
     public static let option1 = AGCachedValueOptions(rawValue: 1 << 0)
     /// Native option bit 1 (`1 << 1`); no effect was measured (oracle scenarios `c8`, `c8b`).
     public static let option2 = AGCachedValueOptions(rawValue: 1 << 1)
@@ -32,7 +31,7 @@ extension Rule where Self: Hashable {
         let attribute: Attribute<Value> = graph.cachedAttribute(
             typeKey: ObjectIdentifier(Self.self), key: AnyHashable(RawCacheKey(hash: hashValue, body: self)), owner: ownerSubgraph
         ) { graph.makeRule(self) }!
-        return attribute.value
+        return graph.readCachedValue(of: attribute, options: options)
     }
 
     /// The cached value of an equal rule, or `nil` if none was created in that subgraph (`cachedValueIfExists` in native
@@ -43,7 +42,7 @@ extension Rule where Self: Hashable {
         let attribute: Attribute<Value>? = graph.existingCachedAttribute(
             typeKey: ObjectIdentifier(Self.self), key: AnyHashable(RawCacheKey(hash: hashValue, body: self)), owner: ownerSubgraph
         )
-        return attribute?.value
+        return attribute.map { graph.readCachedValue(of: $0, options: options) }
     }
 
     /// The cached value for an entry named by `hashValue` and the rule `bodyPtr` points to, creating it with `update` the
@@ -82,7 +81,7 @@ extension Rule where Self: Hashable {
                 return Attribute<Value>(id: graph.allocateTypeRule(node))
             }!
         }
-        _ = attribute.value
+        _ = graph.readCachedValue(of: attribute, options: options)
         let node = graph.table.box(at: attribute.id.index) as! RawCachedRuleNode<Value>
         return node.exportedPointer()
     }

@@ -663,7 +663,9 @@ import SwiftAttributeGraph
         let src = g.makeInput(Pair(x: 1, y: 10))
         let yOff = MemoryLayout<Pair>.offset(of: \Pair.y)!
         let off = g.makeOffsetIndirect(of: src, offset: yOff, size: MemoryLayout<Int64>.size)
-        let ind = g.makeIndirect(off)
+        // The indirect states its size, as native `IndirectAttribute(source:)` does: a size-less one over an offset counts every change of the
+        // source as its own (`szprobe off88-ind`, `IndirectDeclaredSizeTests`).
+        let ind = off.createIndirect(size: MemoryLayout<Int64>.size)
 
         var runs = 0
         let consumer = g.makeRule { runs += 1; return ind.value.y }

@@ -319,8 +319,6 @@ final class RawCachedRuleNode<Value>: TypedNode<Value> {
     let typeName: String
     /// A heap copy of the value that ``Rule/_cachedValue(options:owner:hashValue:bodyPtr:update:)`` hands out as a pointer.
     private var exported: UnsafeMutablePointer<Value>?
-    /// The value a ``RuleContext`` built from this attribute wrote while the body ran (`RuleContext.init(attribute:)`).
-    var written: Value?
 
     init(storage: UnsafeMutableRawPointer, destroyStorage: @escaping (UnsafeMutableRawPointer) -> Void,
          update: @escaping (UnsafeMutableRawPointer, AnyAttribute) -> Void, typeName: String, type: NodeType<Value>) {
@@ -340,14 +338,9 @@ final class RawCachedRuleNode<Value>: TypedNode<Value> {
     }
 
     override func evaluate(in graph: Graph, node: UInt32) -> Bool {
-        written = nil
         update(storage, AnyAttribute(id: AttributeID(index: node, generation: graph.table.generations[Int(node)])))
-        guard let new = written else {
-            precondition(value != nil, "attribute failed to set an initial value: \(node), \(typeName)")
-            return false
-        }
-        written = nil
-        return store(new)
+        precondition(value != nil, "attribute failed to set an initial value: \(node), \(typeName)")
+        return false
     }
 
     /// A pointer to a copy of the current value, valid until the next call or until the node dies.
@@ -364,13 +357,13 @@ final class RawCachedRuleNode<Value>: TypedNode<Value> {
 }
 
 extension TypedNode {
-    /// Takes the outcome of a stateful rule: a written value goes through the comparison; without a write the value
-    /// stays (the initial one, on the first run) and the attribute did not change.
+    /// Takes the outcome of a stateful rule: what it wrote is already in the node (the writes flagged the change in
+    /// `Graph.outputWrites`); without a write the value stays, which on the first run is the initial one, and the attribute
+    /// did not change.
     @inline(__always)
     final func finish(_ context: RuleContext<Value>) -> Bool {
-        if context.wasWritten { return store(context.result.unsafelyUnwrapped) }
         if value == nil {
-            guard let initial = context.result else {
+            guard let initial = context.initialFallback else {
                 preconditionFailure("a stateful rule must write a value on its first run when it has no initialValue")
             }
             value = initial

@@ -89,6 +89,10 @@ public final class Graph {
         @inline(__always) _read { yield storage.offsetIndirects }
         @inline(__always) _modify { yield &storage.offsetIndirects }
     }
+    var indirectRanges: [UInt32: (offset: Int, size: Int)] {
+        @inline(__always) _read { yield storage.indirectRanges }
+        @inline(__always) _modify { yield &storage.indirectRanges }
+    }
     var offsetFieldReaders: [UInt32: () -> Any] {
         @inline(__always) _read { yield storage.offsetFieldReaders }
         @inline(__always) _modify { yield &storage.offsetFieldReaders }
@@ -624,16 +628,25 @@ public final class Graph {
     /// Reading the indirect attribute reads `source`; writing it writes to `source` (if the terminal source is an
     /// input). Its target can be redirected with ``setSource(_:for:)``.
     public func makeIndirect<Value>(_ source: Attribute<Value>) -> Attribute<Value> {
+        makeIndirect(source, declaredSize: nil)
+    }
+
+    /// The form of ``makeIndirect(_:)`` that may state the size of the value the indirect projects
+    /// (`AGGraphCreateIndirectAttribute2`). The node then compares the range `(accumulated offset, size)` of its source value; without a size
+    /// every change of the source counts as a change of the indirect.
+    func makeIndirect<Value>(_ source: Attribute<Value>, declaredSize: Int?) -> Attribute<Value> {
         assertOwnThread()
         precondition(table.isLive(source.id), "makeIndirect: the source attribute is dead")
         let s = Int(source.id.index)
+        // Native `add_indirect_attribute` sets no dirty bit on the new node: inheriting the source's would cut dirty
+        // propagation to readers once the source is brought up to date by a direct read.
         let initialState: UInt16 = NodeState.hasValue | NodeState.indirect
-            | (table.state[s] & NodeState.dirty)
         let seenVersion = table.state[s] & NodeState.hasValue != 0 ? table.versions[s] : 0
         let id = allocate(IndirectNode<Value>(source: source.id, sourceSeenVersion: seenVersion), state: initialState)
-        if offsetIndirects[source.id.index] != nil || indirectsWithOffsetInChain.contains(source.id.index) {
+        if rangeOf(source.id.index) != nil || indirectsWithOffsetInChain.contains(source.id.index) {
             indirectsWithOffsetInChain.insert(id.index)
         }
+        if let size = declaredSize { registerDeclaredSize(size, of: id.index, over: source.id) }
         rebuildIndirectEdges(for: id.index)
         return Attribute(id: id)
     }
@@ -707,14 +720,14 @@ public final class Graph {
         box.sourceRedirected = true
         rebuildIndirectEdges(for: index)
 
-        let rootParentHasOffset = offsetIndirects[newSource.id.index] != nil || indirectsWithOffsetInChain.contains(newSource.id.index)
+        let rootParentHasOffset = rangeOf(newSource.id.index) != nil || indirectsWithOffsetInChain.contains(newSource.id.index)
         var indQueue: [(node: UInt32, parentHasOffset: Bool)] = [(index, rootParentHasOffset)]
         var indVisited: Set<UInt32> = [index]
         var indHead = 0
         while indHead < indQueue.count {
             let (cur, parentHasOffset) = indQueue[indHead]
             indHead += 1
-            let curHasOffset = offsetIndirects[cur] != nil || parentHasOffset
+            let curHasOffset = rangeOf(cur) != nil || parentHasOffset
             if curHasOffset {
                 indirectsWithOffsetInChain.insert(cur)
             } else {
@@ -771,7 +784,7 @@ public final class Graph {
         box.sourceSeenVersion = 0
         box.sourceRedirected = false
         rebuildIndirectEdges(for: index)
-        if offsetIndirects[index] == nil {
+        if rangeOf(index) == nil {
             indirectsWithOffsetInChain.remove(index)
         }
         table.state[n] |= NodeState.dirty

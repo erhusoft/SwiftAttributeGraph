@@ -35,46 +35,76 @@ extension Graph {
     }
 
     func hasOffsetInChain(_ node: UInt32) -> Bool {
-        !offsetIndirects.isEmpty && (offsetIndirects[node] != nil || indirectsWithOffsetInChain.contains(node))
+        hasRangeNodes && (rangeOf(node) != nil || indirectsWithOffsetInChain.contains(node))
     }
 
-    /// Whether some edge of the graph is compared partially (a typed edge comparator or an offset attribute). When not,
-    /// writes skip the partial-compare pass and the old value is not even boxed.
-    var hasPartialEdgeComparison: Bool { !edgeComparators.isEmpty || !offsetIndirects.isEmpty }
+    /// Whether the graph has a node that compares a range: an offset attribute or an indirect that stated its size.
+    var hasRangeNodes: Bool { !offsetIndirects.isEmpty || !indirectRanges.isEmpty }
 
+    /// The `(accumulated offset, size)` range that `node` compares for the edges of its readers, if it has one.
+    func rangeOf(_ node: UInt32) -> (offset: Int, size: Int)? { offsetIndirects[node] ?? indirectRanges[node] }
+
+    /// The byte offset of the value that `id` projects inside its terminal source: the accumulated offset of the nearest node in the
+    /// chain that has a range (native stores it in every indirect node, `add_indirect_attribute`).
+    func accumulatedOffset(of id: AttributeID) -> Int {
+        var current = id
+        while table.isLive(current), table.state[Int(current.index)] & NodeState.indirect != 0 {
+            if let range = rangeOf(current.index) { return range.offset }
+            guard let box = table.box(at: current.index) as? AnyIndirectNode else { return 0 }
+            current = box.source
+        }
+        return 0
+    }
+
+    /// Records the size an indirect stated. A node whose range covers the whole terminal value from its start, over a chain with no range,
+    /// compares the same as one without a size, so it is not registered (the common `IndirectAttribute(source:)` costs nothing).
+    func registerDeclaredSize(_ size: Int, of node: UInt32, over source: AttributeID) {
+        let offset = accumulatedOffset(of: source)
+        let chainHasRange = rangeOf(source.index) != nil || indirectsWithOffsetInChain.contains(source.index)
+        if !chainHasRange && offset == 0 {
+            // Only now is the terminal needed (walking a long chain on every creation would be quadratic).
+            let terminalSize = resolveLiveIndirectNode(source).map { table.box(at: $0).layoutOfValue.size } ?? 0
+            guard size < terminalSize else { return }
+        }
+        indirectRanges[node] = (offset, size)
+        indirectsWithOffsetInChain.insert(node)
+    }
+
+    /// Whether some edge of the graph is compared partially (a typed edge comparator or a range node). When not,
+    /// writes skip the partial-compare pass and the old value is not even boxed.
+    var hasPartialEdgeComparison: Bool { !edgeComparators.isEmpty || hasRangeNodes }
+
+    /// Marks sticky the edges whose reader must run after `source` stored `newValue`, as native `mark_changed` (`0x1b1a4d4dc`) does: the
+    /// walk crosses indirect nodes, and each reader edge is judged by the node it points to: a node with a range compares that range
+    /// (`compare_edge_values`, `0x1b1a65b44`), a typed comparator compares its projection, and an indirect in a chain with ranges that
+    /// has none counts as changed.
     func evaluateEdgeComparators(for source: UInt32, oldValue: Any, newValue: Any) {
-        // With no comparator and no offset attribute every step below finds nothing to compare: skip the walk.
+        // With no comparator and no range node every step below finds nothing to compare: skip the walk.
         guard hasPartialEdgeComparison else { return }
-        var queue: [(node: UInt32, range: (offset: Int, size: Int)?)] = [(source, offsetIndirects[source])]
+        var queue: [UInt32] = [source]
         var visited: Set<UInt32> = [source]
         var newlySticky: [UInt32] = []
         var head = 0
         while head < queue.count {
-            let (current, activeRange) = queue[head]
+            let current = queue[head]
             head += 1
             for dependent in table.outputs[Int(current)] {
                 if table.state[Int(dependent)] & NodeState.indirect != 0 {
-                    if visited.insert(dependent).inserted {
-                        let nextRange = activeRange ?? offsetIndirects[dependent]
-                        queue.append((dependent, nextRange))
-                    }
+                    if visited.insert(dependent).inserted { queue.append(dependent) }
                     continue
                 }
-                if let range = activeRange {
-                    if stickyChangedEdges[dependent]?.contains(current) == true {
-                        continue
-                    }
-                    if !compareOffsetRange(oldValue: oldValue, newValue: newValue, offset: range.offset, size: range.size) {
-                        stickyChangedEdges[dependent, default: []].insert(current)
-                        newlySticky.append(dependent)
-                    }
+                if stickyChangedEdges[dependent]?.contains(current) == true { continue }
+                let equal: Bool
+                if let range = rangeOf(current) {
+                    equal = compareOffsetRange(oldValue: oldValue, newValue: newValue, offset: range.offset, size: range.size)
+                } else if let comparator = edgeComparators[dependent]?[current] {
+                    equal = comparator(oldValue, newValue)
+                } else if indirectsWithOffsetInChain.contains(current) {
+                    equal = false
+                } else {
                     continue
                 }
-                guard let comparator = edgeComparators[dependent]?[current] else { continue }
-                if stickyChangedEdges[dependent]?.contains(current) == true {
-                    continue
-                }
-                if !comparator(oldValue, newValue) {
+                if !equal {
                     stickyChangedEdges[dependent, default: []].insert(current)
                     newlySticky.append(dependent)
                 }

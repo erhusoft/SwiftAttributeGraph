@@ -4,8 +4,94 @@ import Testing
 /// `AGGraphAddInput(attribute1, attribute2, options, token)` (`Graph.addInput`). Measured with the `add-input` oracle
 /// scenario on macOS 15.8: after the call, changing `attribute2` dirties `attribute1` and the next read runs it again;
 /// the added edge is an ordinary read, so the next run of `attribute1` drops it unless the rule reads `attribute2` again.
-/// Apple's options and token are not modeled; the disassembly also shows a same-namespace precondition, not measured.
 @Suite struct AddInputTests {
+    @Test(arguments: [false, true], [false, true])
+    func unprefetchedDirtyInputRunsTheConsumerWithoutUpdatingTheSource(unprefetched: Bool, typed: Bool) {
+        let graph = Graph()
+        let input = graph.makeInput(1)
+        var sourceRuns = 0
+        var consumerRuns = 0
+        let source = graph.makeRule { sourceRuns += 1; return input.value > 0 }
+        let consumer = graph.makeRule { consumerRuns += 1; return 42 }
+        #expect(source.value)
+        #expect(consumer.value == 42)
+
+        let options: AGInputOptions = unprefetched ? .unprefetched : []
+        if typed {
+            consumer.addInput(source, options: options, token: 0)
+        } else {
+            consumer.erased.addInput(source.erased, options: options, token: 0)
+        }
+        input.setValue(2)
+        #expect(consumer.value == 42)
+        #expect(sourceRuns == (unprefetched ? 1 : 2))
+        #expect(consumerRuns == (unprefetched ? 2 : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func addingBothOptionsChecksTheLatestFirst(unprefetchedLast: Bool) {
+        let graph = Graph()
+        let input = graph.makeInput(1)
+        var sourceRuns = 0
+        var consumerRuns = 0
+        let source = graph.makeRule { sourceRuns += 1; return input.value > 0 }
+        let consumer = graph.makeRule { consumerRuns += 1; return 42 }
+        #expect(source.value)
+        #expect(consumer.value == 42)
+
+        consumer.addInput(source, options: unprefetchedLast ? [] : .unprefetched, token: 0)
+        consumer.addInput(source, options: unprefetchedLast ? .unprefetched : [], token: 0)
+        input.setValue(2)
+        #expect(consumer.value == 42)
+        #expect(sourceRuns == 2)
+        #expect(consumerRuns == (unprefetchedLast ? 2 : 1))
+    }
+
+    private struct DirtyPair: BitwiseCopyable { var first: Int; var second: Int }
+
+    private enum IndirectKind: CaseIterable { case indirect, offsetIndirect, offsetField }
+
+    /// Native `add_indirect_attribute` leaves the new node clean even when its source is dirty (probe `dirty-onI-readS`):
+    /// once the source is updated by a direct read, a later change still dirties the reader connected to the indirect,
+    /// and the indirect's `sourceSeenVersion` follows the source version.
+    @Test(arguments: IndirectKind.allCases)
+    private func readerOfIndirectOverInitiallyDirtySourceSeesLaterChange(kind: IndirectKind) {
+        let graph = Graph()
+        let input = graph.makeInput(1)
+        var sourceRuns = 0
+        var readerRuns = 0
+        let source = graph.makeRule { sourceRuns += 1; return DirtyPair(first: input.value * 10, second: 0) }
+        #expect(graph.table.state[Int(source.id.index)] & NodeState.dirty != 0)
+        let indirect: AnyAttribute
+        switch kind {
+        case .indirect: indirect = graph.makeIndirect(source).erased
+        case .offsetIndirect: indirect = graph.makeOffsetIndirect(of: source, offset: 0, size: MemoryLayout<DirtyPair>.size).erased
+        case .offsetField: indirect = graph.makeOffsetFieldAttribute(of: source, keyPath: \.first).erased
+        }
+        #expect(graph.table.state[Int(indirect.id.index)] & NodeState.dirty == 0)
+        // Readers connected with `addInput` to an offset projection are not invalidated by the engine, unlike native
+        // (probe `offadd readS-readS`): a separate divergence of the partial edge comparison, not covered here.
+        if kind == .indirect {
+            let reader = graph.makeRule { readerRuns += 1; return 42 }
+            #expect(reader.value == 42)
+            reader.erased.addInput(indirect, options: [], token: 0)
+            #expect(source.value.first == 10)
+            input.setValue(2)
+            #expect(graph.table.state[Int(reader.id.index)] & NodeState.dirty != 0)
+            #expect(reader.value == 42)
+            #expect(readerRuns == 2)
+            #expect(sourceRuns == 2)
+        } else {
+            #expect(source.value.first == 10)
+            input.setValue(2)
+            #expect(source.value.first == 20)
+        }
+        // Bring the indirect itself up to date: its remembered source version must match the source's.
+        graph.update(indirect.id.index)
+        let box = graph.table.box(at: indirect.id.index) as? AnyIndirectNode
+        #expect(box?.sourceSeenVersion == graph.table.versions[Int(source.id.index)])
+    }
+
     @Test func changingTheAddedInputDirtiesAndRerunsTheRule() {
         let graph = Graph()
         let source = graph.makeInput(1)

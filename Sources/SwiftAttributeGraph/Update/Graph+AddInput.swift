@@ -1,13 +1,17 @@
 extension Graph {
     /// Makes `attribute1` depend on `attribute2` as if it had read it (`AGGraphAddInput` in native AttributeGraph).
     /// Changing `attribute2` then dirties `attribute1`. The edge is an ordinary read: the next run of `attribute1` drops
-    /// it unless the rule reads `attribute2` again. Apple's `options` and `token` are not modeled.
+    /// it unless the rule reads `attribute2` again.
     public func addInput<Value1, Value2>(_ attribute1: Attribute<Value1>, _ attribute2: Attribute<Value2>) {
         addInput(attribute1.erased, attribute2.erased)
     }
 
     /// The untyped form of ``addInput(_:_:)-(Attribute<Value1>,Attribute<Value2>)``.
     public func addInput(_ attribute1: AnyAttribute, _ attribute2: AnyAttribute) {
+        addInput(attribute1, attribute2, options: [])
+    }
+
+    func addInput(_ attribute1: AnyAttribute, _ attribute2: AnyAttribute, options: AGInputOptions) {
         assertOwnThread()
         precondition(
             attribute1.id.graphTag == attribute2.id.graphTag,
@@ -25,11 +29,13 @@ extension Graph {
             table.state[consumer] & NodeState.indirect == 0 && !table.box(at: attribute1.id.index).isOffsetAttribute,
             "addInput: non-direct attribute id"
         )
+        let unprefetched = options.contains(.unprefetched)
         if let position = table.inputs[consumer].firstIndex(where: { $0.source == attribute2.id.index }) {
+            table.inputs[consumer][position].addOption(unprefetched: unprefetched)
             if table.state[consumer] & NodeState.dirty != 0 { table.inputs[consumer][position].forcedChanged = true }
             return
         }
-        recordRead(of: attribute2.id.index, by: attribute1.id.index)
+        recordRead(of: attribute2.id.index, by: attribute1.id.index, unprefetched: unprefetched)
         if table.state[consumer] & NodeState.dirty != 0,
            let position = table.inputs[consumer].firstIndex(where: { $0.source == attribute2.id.index }) {
             table.inputs[consumer][position].forcedChanged = true

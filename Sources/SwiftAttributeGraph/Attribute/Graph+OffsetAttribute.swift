@@ -78,7 +78,7 @@ extension Graph {
         let (end, overflow) = offset.addingReportingOverflow(size)
         precondition(!overflow && end <= sourceSize, "offset range [\(offset), +\(size)) exceeds \(sourceSize)")
         let indirect = makeIndirect(source)
-        offsetIndirects[indirect.id.index] = (offset, size)
+        offsetIndirects[indirect.id.index] = (accumulatedOffset(of: source.id) + offset, size)
         return indirect
     }
 
@@ -95,10 +95,10 @@ extension Graph {
         }
         let s = Int(source.id.index)
         precondition(table.isLive(source.id), "makeOffsetFieldAttribute: the source attribute is dead")
-        let initialState: UInt16 = NodeState.hasValue | NodeState.indirect | (table.state[s] & NodeState.dirty)
+        let initialState: UInt16 = NodeState.hasValue | NodeState.indirect
         let seenVersion = table.state[s] & NodeState.hasValue != 0 ? table.versions[s] : 0
         let id = allocate(IndirectNode<Field>(source: source.id, sourceSeenVersion: seenVersion), state: initialState)
-        offsetIndirects[id.index] = (offset, MemoryLayout<Field>.size)
+        offsetIndirects[id.index] = (accumulatedOffset(of: source.id) + offset, MemoryLayout<Field>.size)
         offsetFieldReaders[id.index] = { [unowned self] in
             let prev = self.evaluatingNode
             self.evaluatingNode = Graph.noNode

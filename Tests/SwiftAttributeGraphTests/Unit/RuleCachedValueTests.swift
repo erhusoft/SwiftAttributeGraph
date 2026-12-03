@@ -2,7 +2,7 @@ import Testing
 @testable import SwiftAttributeGraph
 
 /// `Rule.cachedValue(options:owner:)` and `cachedValueIfExists(options:owner:)`. Expected values measured on macOS 15.8.3
-/// by oracle scenarios `c0` to `c10` (native lines in comments). `_cachedValue`, the options bits and aging are not covered.
+/// by oracle scenarios `c0` to `c10` and the cache prefetch probes.
 @Suite struct RuleCachedValueTests {
     final class Counter { var runs = 0 }
 
@@ -24,6 +24,96 @@ import Testing
         var value: Int { counter.runs += 1; return src.value * 10 }
         static func == (l: KDep, r: KDep) -> Bool { l.id == r.id }
         func hash(into h: inout Hasher) { h.combine(id) }
+    }
+
+    struct KSign: Rule, Hashable {
+        let source: Attribute<Int>
+        let counter: Counter
+        var value: Bool { counter.runs += 1; return source.value > 0 }
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.source == rhs.source }
+        func hash(into hasher: inout Hasher) { hasher.combine(source) }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func prefetchControlsWhetherAnUnchangedCacheValueCutsOffTheReader(prefetch: Bool, ifExists: Bool) {
+        let graph = Graph()
+        let subgraph = graph.makeSubgraph()
+        let source = graph.makeInput(1)
+        let cached = Counter()
+        let reader = Counter()
+        let body = KSign(source: source, counter: cached)
+        let options: AGCachedValueOptions = prefetch ? .option1 : []
+        let consumer = subgraph.apply {
+            if ifExists { #expect(body.cachedValue(owner: nil)) }
+            return graph.makeRule {
+                reader.runs += 1
+                return ifExists ? body.cachedValueIfExists(options: options, owner: nil)! : body.cachedValue(options: options, owner: nil)
+            }
+        }
+
+        #expect(consumer.value)
+        source.setValue(2)
+        #expect(consumer.value)
+        #expect(cached.runs == 2)
+        #expect(reader.runs == (prefetch ? 1 : 2))
+
+        source.setValue(-1)
+        #expect(!consumer.value)
+        #expect(cached.runs == 3)
+        #expect(reader.runs == (prefetch ? 2 : 3))
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aSkippedCachedReadOnlyRunsThePrefetchedSource(prefetch: Bool, sharedOwner: Bool) {
+        let graph = Graph()
+        let ownerGraph = sharedOwner ? Graph(shared: graph) : graph
+        let source = graph.makeInput(1)
+        let enabled = graph.makeInput(true)
+        let cached = Counter()
+        let body = KSign(source: source, counter: cached)
+        let options: AGCachedValueOptions = prefetch ? .option1 : []
+        let ownerSubgraph = Subgraph(graph: ownerGraph)
+        let readerSubgraph = Subgraph(graph: graph)
+        let owner = ownerSubgraph.apply { ownerGraph.makeInput(0) }
+        let consumer = readerSubgraph.apply {
+            graph.makeRule { enabled.value && body.cachedValue(options: options, owner: owner.erased) }
+        }
+
+        #expect(consumer.value)
+        enabled.setValue(false)
+        source.setValue(2)
+        #expect(!consumer.value)
+        #expect(cached.runs == (prefetch ? 2 : 1))
+
+        source.setValue(-1)
+        #expect(consumer.valueState.rawValue & 1 == 0)
+        withExtendedLifetime((ownerGraph, ownerSubgraph, readerSubgraph)) {}
+    }
+
+    @Test(arguments: [false, true])
+    func readingBothOptionsChecksTheLatestNewOptionFirst(prefetchFirst: Bool) {
+        let graph = Graph()
+        let subgraph = graph.makeSubgraph()
+        let source = graph.makeInput(1)
+        let reader = Counter()
+        let cached = Counter()
+        let body = KSign(source: source, counter: cached)
+        let first: AGCachedValueOptions = prefetchFirst ? .option1 : []
+        let second: AGCachedValueOptions = prefetchFirst ? [] : .option1
+        let consumer = subgraph.apply {
+            graph.makeRule {
+                reader.runs += 1
+                _ = body.cachedValue(options: first, owner: nil)
+                _ = body.cachedValue(options: second, owner: nil)
+                return body.cachedValue(options: first, owner: nil)
+            }
+        }
+
+        #expect(consumer.value)
+        source.setValue(2)
+        #expect(consumer.value)
+        #expect(cached.runs == 2)
+        #expect(reader.runs == (prefetchFirst ? 2 : 1))
     }
 
     @Test func theFirstCallRunsTheBodyOnce() { // c0 [10, 1]

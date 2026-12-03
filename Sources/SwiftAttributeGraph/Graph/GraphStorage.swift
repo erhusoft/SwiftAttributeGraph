@@ -35,6 +35,8 @@ final class GraphStorage {
     @exclusivity(unchecked) var edgeComparators: [UInt32: [UInt32: (Any, Any) -> Bool]] = [:]
     @exclusivity(unchecked) var stickyChangedEdges: [UInt32: Set<UInt32>] = [:]
     @exclusivity(unchecked) var offsetIndirects: [UInt32: (offset: Int, size: Int)] = [:]
+    /// The `(accumulated offset, size)` range of the indirect nodes that stated a size (`createIndirect(size:)`), which are not offset attributes.
+    @exclusivity(unchecked) var indirectRanges: [UInt32: (offset: Int, size: Int)] = [:]
     @exclusivity(unchecked) var offsetFieldReaders: [UInt32: () -> Any] = [:]
     @exclusivity(unchecked) var indirectsWithOffsetInChain: Set<UInt32> = []
     @exclusivity(unchecked) var isInvalidating = false

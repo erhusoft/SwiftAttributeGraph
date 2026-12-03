@@ -6,29 +6,14 @@
 public struct RuleContext<Value> {
     private unowned(unsafe) let graph: Graph
     private let node: UInt32
-    /// The value and whether it was written live in a box, so that `value` can be set through a context that is not a
-    /// variable (`RuleContext(attribute:).value = x`, as native allows).
-    private final class State {
-        var current: Value?
-        var wasWritten = false
-        init(_ current: Value?) { self.current = current }
-    }
-    private let state: State
-    private var current: Value? {
-        get { state.current }
-        nonmutating set { state.current = newValue }
-    }
-    private(set) var wasWritten: Bool {
-        get { state.wasWritten }
-        nonmutating set { state.wasWritten = newValue }
-    }
-    /// Set by ``init(attribute:)``: a write is also handed to the node that is evaluating, if it takes writes made this way.
-    private var forwardsWrites = false
+    /// The value the attribute stands on when its node has none yet (the `initialValue` of a closure rule). Native
+    /// `RuleContext` keeps nothing: reads and writes go to the value of the node that is evaluating.
+    private let fallback: Value?
 
     init(graph: Graph, node: UInt32, value: Value?) {
         self.graph = graph
         self.node = node
-        self.state = State(value)
+        self.fallback = value
     }
 
     /// Creates a rule context referencing `attribute` directly (`RuleContext.init(attribute:)`).
@@ -39,11 +24,9 @@ public struct RuleContext<Value> {
         precondition(graph.table.isLive(attribute.id), "RuleContext: the attribute is dead")
         self.graph = graph
         self.node = attribute.id.index
-        // Only refers to the attribute: its stored value is taken as it is, without evaluating it. Reading it through the
-        // graph would make a rule that builds a context for itself read itself (a cycle); native does not read it either
-        // (oracle scenario `cov79-a-unsafe-cast`).
-        self.state = State((graph.table.box(at: attribute.id.index) as? TypedNode<Value>)?.value)
-        self.forwardsWrites = true
+        // Only refers to the attribute: it neither reads nor evaluates it, so a rule that builds a context for itself does
+        // not read itself (oracle scenario `cov79-a-unsafe-cast`).
+        self.fallback = nil
     }
 
     /// The attribute that owns this context (`RuleContext.attribute`).
@@ -57,26 +40,52 @@ public struct RuleContext<Value> {
         }
     }
 
-    /// The value the attribute has: the previous one when the rule starts. Writing it makes the attribute take the
-    /// new value, which raises its version only if it counts as different under the attribute's comparison policy.
+    /// The value of the node that is evaluating: the previous one when the rule starts, then what has been written. A write
+    /// that differs from it flags the readers as changed at that moment, and the last write wins, whichever context made it.
     public var value: Value {
         get {
-            guard let current else { preconditionFailure("RuleContext.value: the rule has no value yet (first run without an initialValue)") }
+            guard let current = Self.liveValue(fallback: fallback) else {
+                preconditionFailure("RuleContext.value: the rule has no value yet (first run without an initialValue)")
+            }
             return current
         }
         nonmutating set {
-            current = newValue
-            wasWritten = true
-            if forwardsWrites, graph.evaluatingNode == node,
-               let raw = graph.table.box(at: node) as? RawCachedRuleNode<Value> { raw.written = newValue }
+            let (graph, node, box) = Self.evaluatingBox(writing: true)
+            if box.store(newValue) { graph.outputWrites.insert(node) }
         }
     }
 
-    /// The value after the rule ran, or `nil` if it never had one.
-    var result: Value? { current }
+    /// The value a first run without a write leaves in the node.
+    var initialFallback: Value? { fallback }
 
     /// Whether the attribute has a value to read: false only on a first run without an `initialValue`.
-    public var hasValue: Bool { current != nil }
+    public var hasValue: Bool { Self.liveValue(fallback: fallback) != nil }
+
+    /// Native `RuleContext` has no state of its own: `value` and `hasValue` call `_AGGraphGetOutputValue` and the setter
+    /// `_AGGraphSetOutputValue`, which look at the top frame of the thread's update stack and stop the program when there
+    /// is none (`"no attribute updating"`, also inside `withoutUpdate`) or when its node is not evaluating
+    /// (`"writing attribute that is not evaluating"` / `"attribute is not evaluating"`; `UpdateStack::update` marks the node,
+    /// `AGGraphWithUpdate` does not). `_AGGraphSetOutputValue` stores into that node at once and flags the readers changed
+    /// if the value differs. Measured on macOS 15.8.3 in all combinations of context and operation.
+    private static func evaluatingBox(writing: Bool) -> (Graph, UInt32, TypedNode<Value>) {
+        guard let graph = ThreadLocalGraph.current(), graph.evaluatingNode != Graph.noNode else {
+            preconditionFailure("no attribute updating")
+        }
+        let node = graph.evaluatingNode
+        precondition(
+            graph.table.state[Int(node)] & NodeState.evaluating != 0,
+            writing ? "writing attribute that is not evaluating: \(node)" : "attribute is not evaluating: \(node)"
+        )
+        guard let box = graph.table.box(at: node) as? TypedNode<Value> else {
+            preconditionFailure("invalid value type for attribute: \(node) (saw \(graph.table.box(at: node).valueType), expected \(Value.self))")
+        }
+        return (graph, node, box)
+    }
+
+    private static func liveValue(fallback: Value?) -> Value? {
+        let (_, _, box) = evaluatingBox(writing: false)
+        return box.value ?? fallback
+    }
 
     /// Whether `attribute`, which the rule read in its previous run (or already in this one), changed. An attribute the
     /// rule never read gives `false` and does not become a dependency.

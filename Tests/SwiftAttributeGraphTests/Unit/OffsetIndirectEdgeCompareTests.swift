@@ -8,6 +8,11 @@ struct OffsetIndirectEdgeCompareTests {
         var b: Int64
     }
 
+    // An indirect over an offset that must keep the offset's range states its size: native `IndirectAttribute(source:)` does
+    // (`AGGraphCreateIndirectAttribute2`, `0x1b1a79268`), while the size-less `makeIndirect` counts every change of the source as a
+    // change of the indirect (`compare_edge_values`, `0x1b1a65b44`; probe `szprobe`, see `IndirectDeclaredSizeTests`).
+    static let fieldSize = MemoryLayout<Int64>.size
+
     @Test func offsetIndirectCutsOutsideRangeAndPropagatesInsideRange() {
         let graph = Graph()
         let source = graph.makeInput(Pair(a: 1, b: 10))
@@ -88,7 +93,7 @@ struct OffsetIndirectEdgeCompareTests {
         let source = graph.makeInput(Pair(a: 1, b: 10))
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         let offsetInd = graph.withCurrent(sg) { graph.makeOffsetIndirect(of: source, offset: bOffset, size: MemoryLayout<Int64>.size) }
-        let outerInd = graph.withCurrent(sg) { graph.makeIndirect(offsetInd) }
+        let outerInd = graph.withCurrent(sg) { offsetInd.createIndirect(size: Self.fieldSize) }
 
         var runs = 0
         let consumer = graph.withCurrent(sg) {
@@ -115,7 +120,7 @@ struct OffsetIndirectEdgeCompareTests {
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         var tail = graph.makeOffsetIndirect(of: source, offset: bOffset, size: MemoryLayout<Int64>.size)
         for _ in 1..<20_000 {
-            tail = graph.makeIndirect(tail)
+            tail = tail.createIndirect(size: Self.fieldSize)
         }
         var runs = 0
         let consumer = graph.makeRule {
@@ -136,7 +141,7 @@ struct OffsetIndirectEdgeCompareTests {
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         var tail = graph.makeOffsetIndirect(of: source, offset: bOffset, size: MemoryLayout<Int64>.size)
         for _ in 1..<20_000 {
-            tail = graph.makeIndirect(tail)
+            tail = tail.createIndirect(size: Self.fieldSize)
         }
         let consumer = graph.makeRule { tail.value.b }
         #expect(graph.value(of: consumer) == 10)
@@ -236,7 +241,7 @@ struct OffsetIndirectEdgeCompareTests {
         let source = graph.makeInput(Pair(a: 1, b: 10))
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         let offsetO = graph.makeOffsetIndirect(of: source, offset: bOffset, size: MemoryLayout<Int64>.size)
-        let normalP = graph.makeIndirect(offsetO)
+        let normalP = offsetO.createIndirect(size: Self.fieldSize)
 
         var runs = 0
         let consumer = graph.makeRule {
@@ -246,9 +251,10 @@ struct OffsetIndirectEdgeCompareTests {
         #expect(graph.value(of: consumer) == 20)
         #expect(runs == 1)
 
-        // Range unchanged (`a` changed): consumer stays clean and does not re-run.
+        // Range unchanged (`a` changed): the consumer is dirtied by the write, as natively (`propagate_dirty` does not filter by
+        // range; probe `mixseq`: valueState 9), and does not re-run when verified (`mark_changed` finds the range equal).
         graph.setValue(Pair(a: 99, b: 10), for: source)
-        #expect(graph.table.state[Int(consumer.id.index)] & NodeState.dirty == 0)
+        #expect(graph.table.state[Int(consumer.id.index)] & NodeState.dirty != 0)
         #expect(graph.value(of: consumer) == 20)
         #expect(runs == 1)
 
@@ -269,7 +275,7 @@ struct OffsetIndirectEdgeCompareTests {
         let source = graph.makeInput(Pair(a: 1, b: 10))
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         let offsetO = graph.makeOffsetIndirect(of: source, offset: bOffset, size: MemoryLayout<Int64>.size)
-        let normalP = graph.makeIndirect(offsetO)
+        let normalP = offsetO.createIndirect(size: Self.fieldSize)
         let fullP = graph.makeIndirect(source)
 
         var offsetRuns = 0
@@ -337,7 +343,7 @@ struct OffsetIndirectEdgeCompareTests {
         let indA = graph.makeIndirect(s1)
         let bOffset = MemoryLayout<Pair>.offset(of: \Pair.b)!
         let offsetO = graph.makeOffsetIndirect(of: indA, offset: bOffset, size: MemoryLayout<Int64>.size)
-        let indP = graph.makeIndirect(offsetO)
+        let indP = offsetO.createIndirect(size: Self.fieldSize)
 
         var runs = 0
         let consumer = graph.makeRule {
@@ -419,7 +425,7 @@ struct OffsetIndirectEdgeCompareTests {
         let src = graph.makeInput(Pair(a: 1, b: 10))
         let srcInd = graph.makeIndirect(src)
         let field = graph.makeOffsetFieldAttribute(of: srcInd, keyPath: \.b)
-        let fieldInd = graph.makeIndirect(field)
+        let fieldInd = field.createIndirect(size: Self.fieldSize)
         let other = graph.makeInput(Int64(99))
         var runs = 0
         let consumer = graph.makeRule {

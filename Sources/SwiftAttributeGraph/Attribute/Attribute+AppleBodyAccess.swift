@@ -6,14 +6,14 @@ extension Attribute {
     }
 
     /// Makes this attribute depend on `attribute` (`Attribute.addInput(_:options:token:)` in native AttributeGraph).
-    /// `options` and `token` are accepted and not used.
+    /// An unprefetched input is updated when the rule reads it. The `token` is accepted for API compatibility.
     public func addInput(_ attribute: AnyAttribute, options: AGInputOptions = [], token: Int) {
-        addInput(attribute)
+        erased.addInput(attribute, options: options, token: token)
     }
 
     /// The typed form of ``addInput(_:options:token:)-(AnyAttribute,_,_)``.
     public func addInput<V>(_ attribute: Attribute<V>, options: AGInputOptions = [], token: Int) {
-        addInput(attribute.erased)
+        addInput(attribute.erased, options: options, token: token)
     }
 }
 
@@ -27,12 +27,12 @@ extension AnyAttribute {
     }
 
     /// Makes this attribute depend on `attribute` (`AnyAttribute.addInput(_:options:token:)` in native AttributeGraph).
-    /// `options` and `token` are accepted and not used.
+    /// An unprefetched input is updated when the rule reads it. The `token` is accepted for API compatibility.
     public func addInput(_ attribute: AnyAttribute, options: AGInputOptions = [], token: Int) {
         guard let graph = GraphRegistry.graph(forTag: id.graphTag) else {
             preconditionFailure("addInput called after graph was released")
         }
-        graph.addInput(self, attribute)
+        graph.addInput(self, attribute, options: options)
     }
 
     /// The typed form of ``addInput(_:options:token:)-(AnyAttribute,_,_)``.

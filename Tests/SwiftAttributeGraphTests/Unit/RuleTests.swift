@@ -505,9 +505,10 @@ import Testing
             return input.value * 3
         }
 
-        // Inputs and indirects start with `hasValue == true`; cold rules start with `hasValue == false`.
+        // Inputs start with `hasValue == true`; cold rules start with `hasValue == false`. An indirect has a non-direct identifier, which stops
+        // the program natively (`_AGGraphHasValue`, `0x1b1a6d7a0`; see `HasValueNonDirectTests`): its source answers.
         #expect(graph.hasValue(of: input))
-        #expect(graph.hasValue(of: ind))
+        #expect(graph.hasValue(of: graph.source(of: ind)))
         #expect(!graph.hasValue(of: inner))
 
         // `validate` on a cold rule (`hasValue == false`) does nothing.

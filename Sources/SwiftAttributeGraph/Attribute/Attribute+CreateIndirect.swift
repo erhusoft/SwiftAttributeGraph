@@ -12,6 +12,6 @@ extension Attribute {
     public func createIndirect(size: Int) -> Attribute<Value> {
         precondition(size <= MemoryLayout<Value>.size,
                      "invalid size for indirect attribute: \(size) vs \(MemoryLayout<Value>.size)")
-        return createIndirect()
+        return graph.makeIndirect(self, declaredSize: size)
     }
 }

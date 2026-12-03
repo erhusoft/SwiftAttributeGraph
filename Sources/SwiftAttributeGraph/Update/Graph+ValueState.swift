@@ -16,8 +16,12 @@ extension Graph {
     func valueStateImpl(of attribute: AnyAttribute) -> ValueState {
         assertOwnThread()
         precondition(table.isLive(attribute.id), "valueState(of:): the attribute is dead")
-        // An indirect attribute reports the state of the attribute it ends at, as native does (`ver34`, case 4d).
-        let index = Int(resolveIndirectNode(attribute.id))
+        // An indirect attribute reports the state of the attribute it ends at, as native does (`ver34`, case 4d): `value_state` resolves
+        // through every indirect node, offset projections included, down to the terminal node.
+        var terminal = attribute.id
+        while table.state[Int(terminal.index)] & NodeState.indirect != 0,
+              let box = table.box(at: terminal.index) as? AnyIndirectNode { terminal = box.source }
+        let index = Int(terminal.index)
         let state = table.state[index]
         var result: ValueState = []
         if state & NodeState.dirty != 0 { result.insert(.dirty) }

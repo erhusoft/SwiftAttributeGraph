@@ -29,7 +29,7 @@ extension Graph {
                 seenVersion = table.state[s] & NodeState.hasValue != 0 ? table.versions[s] : 0
             }
             table.inputs[n].append(
-                InputEdge(source: src, seenVersion: seenVersion, read: true, positionInOutputs: position)
+                InputEdge(source: src, seenVersion: seenVersion, positionInOutputs: position)
             )
             if subgraphs.context(of: table.owner(at: indirect)) != subgraphs.context(of: table.owner(at: src)) {
                 table.state[n] |= NodeState.hasCrossContextInput
