@@ -354,19 +354,22 @@ struct OffsetIndirectEdgeCompareTests {
         #expect(runs == 1)
 
         // Redirect `indA` to `s2` (same `b = 10`, `a = 2`): `indP` must still be in `indirectsWithOffsetInChain`
-        // because it is under `offsetO`.
+        // because it is under `offsetO`. Native `indirect_attribute_set` marks downstream offset readers changed on
+        // redirect even when the projected slice matches, so the first read after redirect re-evaluates `consumer`.
         graph.setSource(s2, for: indA)
         #expect(graph.indirectsWithOffsetInChain.contains(indP.id.index))
+        #expect(graph.value(of: consumer) == 20)
+        #expect(runs == 2)
 
         // Writing `a` only on `s2` must still cut off `consumer`.
         graph.setValue(Pair(a: 99, b: 10), for: s2)
         #expect(graph.value(of: consumer) == 20)
-        #expect(runs == 1)
+        #expect(runs == 2)
 
         // Writing `b` on `s2` re-evaluates `consumer`.
         graph.setValue(Pair(a: 99, b: 30), for: s2)
         #expect(graph.value(of: consumer) == 60)
-        #expect(runs == 2)
+        #expect(runs == 3)
     }
 
     @Test func offsetFieldAttributeDoesNotRetainGraph() {

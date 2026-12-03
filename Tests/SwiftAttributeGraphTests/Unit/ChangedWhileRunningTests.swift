@@ -74,11 +74,9 @@ import Testing
     ]
 
     /// Cases where the local engine still differs from native for reasons other than D-L3:
-    /// - `offIn.Any`, `off0In.Any`: the local typed `unsafeOffset(at:as:)` is a projection rule, not an offset indirect, so a change of the
-    ///   pair reaches `R` only when the projection runs again (in `R`'s next run), not as it is stored.
     /// - `invalidate.Any`: native leaves `R` dirty (`stR=9`) after `invalidateValue` of an input of `R` during `R`'s run (dirty propagation,
     ///   not the changed bit: native `value_mark` calls `mark_changed` only for some attribute types, and `changed` matches here).
-    static let otherDifferences: Set<String> = ["w4|offIn.Any", "w4|off0In.Any", "w4|invalidate.Any"]
+    static let otherDifferences: Set<String> = ["w4|invalidate.Any"]
 
     struct Pair { var x: Int; var y: Int }
 

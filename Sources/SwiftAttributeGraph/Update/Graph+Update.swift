@@ -92,16 +92,14 @@ extension Graph {
 
     /// The generic slow path of ``value(of:)`` for an indirect attribute (or a dead one, which stops the program).
     @usableFromInline
-    func readIndirect<Value>(_ attribute: Attribute<Value>) -> Value {
+    func readIndirect<Value>(_ attribute: Attribute<Value>, unprefetched: Bool = false) -> Value {
         // An indirect attribute counts as the rule (or input) it resolves to, as `clearNeedsUpdateFlags` does. The
         // resolution is only needed when a callback could fire, so the common read pays nothing for it (an extra
         // `resolveIndirect` per read cost +15 % on the 20,000-indirect benchmark, measured since 5466663).
-        if hasAnyPendingUpdateCallback, table.isLive(attribute.id) {
-            let node = table.state[Int(attribute.id.index)] & NodeState.indirect != 0
-                ? resolveIndirect(attribute).id.index : attribute.id.index
+        if hasAnyPendingUpdateCallback, let node = resolveTerminalLiveNode(attribute.id) {
             if table.state[Int(node)] & NodeState.isRule != 0 { flushUpdateCallbackIfReady() }
         }
-        return read(attribute)
+        return read(attribute, unprefetched: unprefetched)
     }
 
     /// The non-indirect part of ``read(_:)``: brings the node up to date, records the read and returns its box. The
@@ -145,11 +143,23 @@ extension Graph {
         return s.table.box(at: index)
     }
 
-    /// Offset projections are transparent to native graph counters: only their ultimate source can start a transaction.
+    /// Offset projections and indirects are transparent to native graph counters: only their ultimate source can start a transaction.
     func isCountedRule(_ index: UInt32) -> Bool {
         var node = index
-        while let source = table.box(at: node).offsetSource { node = source.index }
-        return table.state[Int(node)] & NodeState.isRule != 0
+        while true {
+            let box = table.box(at: node)
+            if table.state[Int(node)] & NodeState.indirect != 0,
+               let ind = box as? AnyIndirectNode,
+               table.isLive(ind.source) {
+                node = ind.source.index
+                continue
+            }
+            if let source = box.offsetSource {
+                node = source.index
+                continue
+            }
+            return table.state[Int(node)] & NodeState.isRule != 0
+        }
     }
 
     /// Takes the value out of the box that ``beginRead(_:)`` or ``beginRuleRead(_:)`` returned and ends the read.
@@ -230,7 +240,7 @@ extension Graph {
     ) -> (value: Value, flags: AGChangedValueFlags) {
         let readOptions = ReadOptions(rawValue: options.rawValue)
         if readOptions.contains(.noDependency) || consumer == Graph.noNode {
-            if let target = resolveLiveIndirectNode(attribute.id) {
+            if let target = resolveTerminalLiveNode(attribute.id) {
                 let t = Int(target)
                 let stateBefore = table.state[t]
                 if stateBefore & NodeState.isRule != 0 {
@@ -262,11 +272,15 @@ extension Graph {
         } else {
             let source = attribute.id.index
             let versionBefore = unprefetched ? table.versions[Int(source)] : 0
-            if unprefetched, let box = beginRead(attribute.id, unprefetched: true) {
-                value = finishRead(box, as: Value.self)
-                // The source of an unprefetched edge can still be dirty when the reader's run begins and change while the body reads
-                // it: native `mark_changed` then sets the changed bit `0x8` of the reader's edge, which this run reports.
-                if table.versions[Int(source)] != versionBefore { setInputChanged(of: consumer, source: source) }
+            if unprefetched {
+                if let box = beginRead(attribute.id, unprefetched: true) {
+                    value = finishRead(box, as: Value.self)
+                    // The source of an unprefetched edge can still be dirty when the reader's run begins and change while the body reads
+                    // it: native `mark_changed` then sets the changed bit `0x8` of the reader's edge, which this run reports.
+                    if table.versions[Int(source)] != versionBefore { setInputChanged(of: consumer, source: source) }
+                } else {
+                    value = readIndirect(attribute, unprefetched: true)
+                }
             } else {
                 value = self.value(of: attribute, options: readOptions)
             }
@@ -305,7 +319,7 @@ extension Graph {
     /// the thread-local slot, so it skips the second lookup).
     @inline(__always)
     @usableFromInline
-    func read<Value>(_ attribute: Attribute<Value>) -> Value {
+    func read<Value>(_ attribute: Attribute<Value>, unprefetched: Bool = false) -> Value {
         precondition(table.isLive(attribute.id), "reading a dead attribute (its subgraph was invalidated)")
         let index = attribute.id.index
         let n = Int(index)
@@ -319,7 +333,7 @@ extension Graph {
                 precondition(!isResumingStep, "a resumable rule must poll a dirty input and return needsInput")
                 update(index)
             }
-            if evaluatingNode != Graph.noNode { recordRead(of: index) }
+            if evaluatingNode != Graph.noNode { recordRead(of: index, by: evaluatingNode, unprefetched: unprefetched) }
             if let reader = offsetFieldReaders[index] {
                 guard let result = reader() as? Value else {
                     preconditionFailure("offsetFieldReaders: projected field type mismatch")
@@ -769,7 +783,7 @@ extension Graph {
             var mustRun = s.table.state[n] & NodeState.hasValue == 0 || s.table.state[n] & NodeState.pending != 0
                 || s.frames[top].inputChanged
 
-            var i = Int(s.frames[top].next)
+            let i = Int(s.frames[top].next)
             // Common case: no partial edge comparator on this node and no offset attribute in the graph, so any changed
             // version means "must run" and the scan needs no dictionary lookup.
             if s.offsetIndirects.isEmpty && s.indirectRanges.isEmpty && (s.edgeComparators.isEmpty || s.edgeComparators[node] == nil) {
@@ -790,34 +804,12 @@ extension Graph {
                     continue outer
                 }
             } else {
-                while i < s.table.inputs[n].count {
-                    let edge = s.table.inputs[n][i]
-                    let source = Int(edge.source)
-                    if s.table.state[source] & NodeState.dirty != 0 {
-                        if edge.checksBeforePrefetch { mustRun = true }
-                        if !edge.prefetchesSource || Graph.isSkippedInput(s.table, s.subgraphs, edge.source) {
-                            mustRun = true
-                            i += 1
-                            continue
-                        }
-                        s.frames[top].next = Int32(i)
-                        s.frames[top].inputChanged = mustRun
-                        push(edge.source)
-                        continue outer
-                    }
-                    if edge.forcedChanged { mustRun = true }
-                    if s.table.versions[source] != edge.seenVersion {
-                        if s.edgeComparators[node]?[edge.source] != nil || hasOffsetInChain(edge.source) {
-                            if s.stickyChangedEdges[node]?.contains(edge.source) == true {
-                                mustRun = true
-                            } else {
-                                s.table.inputs[n][i].seenVersion = s.table.versions[source]
-                            }
-                        } else {
-                            mustRun = true
-                        }
-                    }
-                    i += 1
+                let stop = scanInputsWithComparators(node: node, from: i, mustRun: &mustRun)
+                if stop < s.table.inputs[n].count {
+                    s.frames[top].next = Int32(stop)
+                    s.frames[top].inputChanged = mustRun
+                    push(s.table.inputs[n][stop].source)
+                    continue outer
                 }
             }
 
@@ -1100,7 +1092,17 @@ extension Graph {
             if midSource == source {
                 if newEdgeIndex == nil { table.inputs[r][mid].keepForNextPrune = true }
                 let edge = edges[mid]
-                return edge.changed || table.versions[Int(source)] != edge.seenVersion || edge.forcedChanged
+                let versionChanged: Bool
+                if table.versions[Int(source)] != edge.seenVersion {
+                    if edgeComparators[reader]?[source] != nil || hasOffsetInChain(source) {
+                        versionChanged = stickyChangedEdges[reader]?.contains(source) == true
+                    } else {
+                        versionChanged = true
+                    }
+                } else {
+                    versionChanged = false
+                }
+                return edge.changed || versionChanged || edge.forcedChanged
             }
             if midSource < source { low = mid + 1 } else { high = mid }
         }
@@ -1139,6 +1141,7 @@ extension Graph {
 
     /// Removes the edges that the rule did not read in its last run (mark-and-sweep preserving ascending `source` order).
     func pruneEdges(of node: UInt32) {
+        if !stickyChangedEdges.isEmpty { stickyChangedEdges.removeValue(forKey: node) }
         let n = Int(node)
         if table.keepAllInputsIfAllRead(of: n) { return }
         let count = table.inputs[n].count
@@ -1152,13 +1155,57 @@ extension Graph {
                 writeIndex += 1
             } else {
                 edgeComparators[node]?.removeValue(forKey: edge.source)
-                stickyChangedEdges[node]?.remove(edge.source)
                 removeOutput(node, from: edge.source, at: edge.positionInOutputs)
             }
         }
         if writeIndex < count {
             table.inputs[n].removeSubrange(writeIndex..<count)
         }
+    }
+
+    /// Scans the inputs of `node` starting at `start` when the graph has partial comparators or offset ranges.
+    /// Out-of-line so `update(_:)` keeps a small Debug stack frame for nested synchronous closure rules.
+    @inline(never)
+    private func scanInputsWithComparators(node: UInt32, from start: Int, mustRun: inout Bool) -> Int {
+        let s = storage
+        let n = Int(node)
+        var i = start
+        while i < s.table.inputs[n].count {
+            let edge = s.table.inputs[n][i]
+            let source = Int(edge.source)
+            if s.table.state[source] & NodeState.dirty != 0 {
+                if Graph.isSkippedInput(s.table, s.subgraphs, edge.source) {
+                    mustRun = true
+                    i += 1
+                    continue
+                }
+                if edge.checksBeforePrefetch || !edge.prefetchesSource {
+                    let sourceTrulyDirty = s.table.state[source] & NodeState.indirect == 0
+                        || indirectChainHasDirtySourceOrDependency(edge.source)
+                    if edge.checksBeforePrefetch && sourceTrulyDirty { mustRun = true }
+                    if !edge.prefetchesSource && sourceTrulyDirty {
+                        mustRun = true
+                        i += 1
+                        continue
+                    }
+                }
+                return i
+            }
+            if edge.forcedChanged { mustRun = true }
+            if s.table.versions[source] != edge.seenVersion {
+                if s.edgeComparators[node]?[edge.source] != nil || hasOffsetInChain(edge.source) {
+                    if s.stickyChangedEdges[node]?.contains(edge.source) == true {
+                        mustRun = true
+                    } else {
+                        s.table.inputs[n][i].seenVersion = s.table.versions[source]
+                    }
+                } else {
+                    mustRun = true
+                }
+            }
+            i += 1
+        }
+        return i
     }
 
     /// Removes `dependent` from the output list of `source` at the given position (swap with the last: the list has

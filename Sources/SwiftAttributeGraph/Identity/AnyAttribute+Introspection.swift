@@ -55,20 +55,13 @@ extension AnyAttribute {
 
 extension Attribute {
     /// An attribute holding the `Member` that sits `offset` bytes into this attribute's value (`Attribute.unsafeOffset(at:as:)` in
-    /// native AttributeGraph; oracle scenarios `u1`, `u2`, `u5`). It follows the attribute. Reading one whose range lies outside the
-    /// value stops the program (`invalid value size for attribute`).
+    /// native AttributeGraph; `_AGGraphCreateOffsetAttribute2` `0x1b1a6d158`). Created as an offset indirect attribute
+    /// with `(offset, MemoryLayout<Member>.size)` range semantics.
     public func unsafeOffset<Member>(at offset: Int, as _: Member.Type) -> Attribute<Member> {
         guard let graph = GraphRegistry.graph(forTag: id.graphTag) else {
             preconditionFailure("unsafeOffset(at:as:) called after the graph was released")
         }
-        return graph.makeProjectedAttribute(of: self, project: { (source: Value) -> Member in
-            let end = offset + MemoryLayout<Member>.size
-            precondition(offset >= 0 && end <= MemoryLayout<Value>.size,
-                         "invalid value size for attribute: (saw \(MemoryLayout<Value>.size), expected \(end))")
-            return withUnsafeBytes(of: source) { raw in
-                raw.baseAddress!.advanced(by: offset).assumingMemoryBound(to: Member.self).pointee
-            }
-        }, isEqual: { _, _ in false })
+        return graph.makeTypedOffsetAttribute(of: self, at: offset, as: Member.self)
     }
 }
 

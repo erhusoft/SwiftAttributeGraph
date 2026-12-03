@@ -58,6 +58,36 @@ extension Graph {
         }
     }
 
+    /// Resolves through every live indirect link (including offset-field projections) down to the terminal direct node,
+    /// or returns `nil` if any link in the chain is dead.
+    func resolveTerminalLiveNode(_ id: AttributeID) -> UInt32? {
+        var current = id
+        while true {
+            guard table.isLive(current) else { return nil }
+            let index = current.index
+            if table.state[Int(index)] & NodeState.indirect == 0 { return index }
+            guard let box = table.box(at: index) as? AnyIndirectNode else { return index }
+            current = box.source
+        }
+    }
+
+    /// Whether the indirect chain starting at `start` reaches a dirty terminal node or a dirty indirect dependency.
+    func indirectChainHasDirtySourceOrDependency(_ start: UInt32) -> Bool {
+        var current = start
+        while table.isLive(index: current) {
+            if table.state[Int(current)] & NodeState.indirect == 0 {
+                return table.state[Int(current)] & NodeState.dirty != 0
+            }
+            guard let box = table.box(at: current) as? AnyIndirectNode else { return false }
+            if let dep = box.dependency, table.isLive(dep), table.state[Int(dep.index)] & NodeState.dirty != 0 {
+                return true
+            }
+            guard table.isLive(box.source) else { return false }
+            current = box.source.index
+        }
+        return false
+    }
+
     /// Resolves a chain of indirect attributes iteratively to its terminal non-indirect source (untyped).
     func resolveIndirectNode(_ id: AttributeID) -> UInt32 {
         var current = id

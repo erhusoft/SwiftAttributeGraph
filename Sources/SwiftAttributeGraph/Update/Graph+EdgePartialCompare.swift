@@ -63,7 +63,7 @@ extension Graph {
         let chainHasRange = rangeOf(source.index) != nil || indirectsWithOffsetInChain.contains(source.index)
         if !chainHasRange && offset == 0 {
             // Only now is the terminal needed (walking a long chain on every creation would be quadratic).
-            let terminalSize = resolveLiveIndirectNode(source).map { table.box(at: $0).layoutOfValue.size } ?? 0
+            let terminalSize = resolveTerminalLiveNode(source).map { table.box(at: $0).valueByteSize } ?? 0
             guard size < terminalSize else { return }
         }
         indirectRanges[node] = (offset, size)
@@ -115,7 +115,49 @@ extension Graph {
         }
     }
 
+    /// Propagates an indirect source redirection (`setSource`): native `indirect_attribute_set` (`0x1b1a55ad8`) calls
+    /// `mark_changed` with a null type, so offset/range edges are always marked sticky-changed; Swift-only
+    /// `edgeComparators` (`Graph.read(_:project:)`) still compare `oldValue` against `newValue` when both are known.
+    func evaluateRedirectComparators(for source: UInt32, oldValue: Any?, newValue: Any?) {
+        guard hasPartialEdgeComparison else { return }
+        var queue: [UInt32] = [source]
+        var visited: Set<UInt32> = [source]
+        var newlySticky: [UInt32] = []
+        var head = 0
+        while head < queue.count {
+            let current = queue[head]
+            head += 1
+            for dependent in table.outputs[Int(current)] {
+                if table.state[Int(dependent)] & NodeState.indirect != 0 {
+                    if visited.insert(dependent).inserted { queue.append(dependent) }
+                    continue
+                }
+                if stickyChangedEdges[dependent]?.contains(current) == true { continue }
+                let changed: Bool
+                if hasOffsetInChain(current) {
+                    changed = true
+                } else if let comparator = edgeComparators[dependent]?[current] {
+                    if let oldValue, let newValue {
+                        changed = !comparator(oldValue, newValue)
+                    } else {
+                        changed = true
+                    }
+                } else {
+                    continue
+                }
+                if changed {
+                    stickyChangedEdges[dependent, default: []].insert(current)
+                    newlySticky.append(dependent)
+                }
+            }
+        }
+        if !newlySticky.isEmpty {
+            markDirty(roots: newlySticky)
+        }
+    }
+
     func markStickyEdgesThroughIndirects(from source: UInt32) {
+        guard hasPartialEdgeComparison else { return }
         var queue: [UInt32] = [source]
         var visited: Set<UInt32> = [source]
         var newlySticky: [UInt32] = []
@@ -130,9 +172,10 @@ extension Graph {
                     }
                     continue
                 }
-                if edgeComparators[dependent]?[current] != nil {
-                    stickyChangedEdges[dependent, default: []].insert(current)
-                    newlySticky.append(dependent)
+                if edgeComparators[dependent]?[current] != nil || hasOffsetInChain(current) {
+                    if stickyChangedEdges[dependent, default: []].insert(current).inserted {
+                        newlySticky.append(dependent)
+                    }
                 }
             }
         }

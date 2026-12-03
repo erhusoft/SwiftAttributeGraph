@@ -709,11 +709,14 @@ public final class Graph {
         precondition(cursor.index != index,
                      "setSource(_:for:): cycle detected (an indirect attribute cannot redirect to itself)")
 
-        // Native `indirect_attribute_set` never looks at the old source (it only drops what was recorded for it), so a source that died does not matter.
-        let oldVal = resolveLiveIndirectNode(box.source).flatMap { resolvedValueIfAvailable(of: $0) }
-        let newResolved = resolveIndirectNode(newSource.id)
-        let newVal = resolvedValueIfAvailable(of: newResolved)
+        let oldVal: Any? = edgeComparators.isEmpty
+            ? nil
+            : resolveLiveIndirectNode(box.source).flatMap { resolvedValueIfAvailable(of: $0) }
+        let newVal: Any? = edgeComparators.isEmpty
+            ? nil
+            : resolvedValueIfAvailable(of: resolveIndirectNode(newSource.id))
 
+        // Native `indirect_attribute_set` never looks at the old source (it only drops what was recorded for it), so a source that died does not matter.
         let s = Int(newSource.id.index)
         box.source = newSource.id
         box.sourceSeenVersion = table.state[s] & NodeState.hasValue != 0 ? table.versions[s] : 0
@@ -748,11 +751,10 @@ public final class Graph {
         }
         markChangedEdges(of: index)
         if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
-        if let oldVal, let newVal {
-            evaluateEdgeComparators(for: index, oldValue: oldVal, newValue: newVal)
-        } else {
-            markStickyEdgesThroughIndirects(from: index)
-        }
+        // Native `indirect_attribute_set` (`0x1b1a55ad8`) calls `mark_changed` with a null type, so redirecting an
+        // indirect always flags downstream offset/range readers as changed even when the projected field happens to
+        // match (verified in probe `o7` `indRedirSame`). Swift-only `edgeComparators` still compare old vs new values.
+        evaluateRedirectComparators(for: index, oldValue: oldVal, newValue: newVal)
         for dependent in table.outputs[n] {
             if edgeComparators[dependent]?[index] != nil,
                stickyChangedEdges[dependent]?.contains(index) != true {
@@ -790,6 +792,7 @@ public final class Graph {
         }
         table.state[n] |= NodeState.dirty
         markChangedEdges(of: index)
+        markStickyEdgesThroughIndirects(from: index)
         if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
         propagateDirty(from: index)
         flushNotifications()

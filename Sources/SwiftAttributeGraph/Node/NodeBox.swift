@@ -31,6 +31,8 @@
     var layoutOfBody: (size: Int, alignment: Int) { (0, 1) }
     /// The size and alignment of the value, which native allocates in the page when a rule first runs.
     var layoutOfValue: (size: Int, alignment: Int) { (0, 1) }
+    /// The actual `MemoryLayout<Value>.size` of the stored value (unclamped, unlike ``layoutOfValue``).
+    var valueByteSize: Int { 0 }
     /// Whether native allocates the value together with the node (an input has its value from the start), after it and aligned to the value.
     var allocatesValueAtCreation: Bool { false }
 
@@ -65,6 +67,7 @@
 @usableFromInline class TypedNode<Value>: NodeBox {
     override func boxedValue() -> Any? { value }
     override var layoutOfValue: (size: Int, alignment: Int) { nativeBodyLayout(of: Value.self) }
+    override var valueByteSize: Int { MemoryLayout<Value>.size }
     // Release builds skip the dynamic exclusivity check on the value, read on every attribute read (see `Graph`).
     // Every access copies the value in or out; none stays open while user code runs.
     #if DEBUG && !SAG_UNCHECKED

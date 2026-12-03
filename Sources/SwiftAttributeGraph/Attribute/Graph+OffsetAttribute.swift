@@ -93,19 +93,90 @@ extension Graph {
         guard let offset = MemoryLayout<Source>.offset(of: keyPath) else {
             preconditionFailure("makeOffsetFieldAttribute: keyPath must refer to a stored property")
         }
-        let s = Int(source.id.index)
         precondition(table.isLive(source.id), "makeOffsetFieldAttribute: the source attribute is dead")
+        let totalOffset = accumulatedOffset(of: source.id) + offset
+        return allocateOffsetIndirect(
+            source: source.id,
+            totalOffset: totalOffset,
+            size: MemoryLayout<Field>.size,
+            reader: { [unowned self] in
+                let prev = self.evaluatingNode
+                self.evaluatingNode = Graph.noNode
+                defer { self.evaluatingNode = prev }
+                return self.read(source)[keyPath: keyPath]
+            }
+        )
+    }
+
+    /// Creates a typed offset indirect attribute (`Attribute.unsafeOffset(at:as:)` → `_AGGraphCreateOffsetAttribute2`
+    /// `0x1b1a6d158` → `create_offset_attribute` `0x1b1a6d07c` → `AG::Graph::add_indirect_attribute` `0x1b1a55858`).
+    ///
+    /// Reuses the same `IndirectNode` + `offsetIndirects` + `offsetFieldReaders` mechanism as
+    /// ``makeOffsetFieldAttribute(of:keyPath:)``, matching native offset validation at creation, zero-offset
+    /// same-size short-circuit on existing indirect/offset attributes, range comparison, sticky change propagation,
+    /// and counter transparency.
+    func makeTypedOffsetAttribute<Source, Member>(
+        of source: Attribute<Source>,
+        at offset: Int,
+        as _: Member.Type
+    ) -> Attribute<Member> {
+        assertOwnThread()
+        precondition(offset >= 0 && offset < 0x3fff_ffff, "invalid offset: \(source.id.rawValue), \(offset)")
+        precondition(table.isLive(source.id), "unsafeOffset(at:as:): the source attribute is dead")
+        let memberSize = MemoryLayout<Member>.size
+
+        // Native `create_offset_attribute` (`0x1b1a6d0c4–0x1b1a6d100`): offset == 0 on an existing indirect/offset
+        // whose declared size matches `memberSize` returns the attribute itself without requiring `Subgraph.current`.
+        if offset == 0,
+           table.state[Int(source.id.index)] & NodeState.indirect != 0,
+           rangeOf(source.id.index)?.size == memberSize {
+            return Attribute<Member>(id: source.id)
+        }
+
+        let baseOffset = accumulatedOffset(of: source.id)
+        let (totalOffset, offsetOverflow) = baseOffset.addingReportingOverflow(offset)
+        precondition(!offsetOverflow && totalOffset < 0x3fff_ffff,
+                     "indirect attribute overflowed: \(baseOffset) + \(offset)")
+
+        // Validate the accumulated absolute range against the terminal container, not the declared size of an
+        // intermediate mutable indirect. Native `add_indirect_attribute` resolves the source chain before checking
+        // `totalOffset + size` (`0x1b1a55858`); e.g. an 8-byte indirect over bytes 8...16 of a 16-byte Pair can
+        // still expose a 4-byte field at relative offset zero (absolute range 8...12).
+        let containerSize = resolveTerminalLiveNode(source.id).map { table.box(at: $0).valueByteSize }
+            ?? MemoryLayout<Source>.size
+        let (end, endOverflow) = totalOffset.addingReportingOverflow(memberSize)
+        precondition(!endOverflow && end <= containerSize,
+                     "invalid size for indirect attribute: \(end) vs \(containerSize)")
+
+        return allocateOffsetIndirect(
+            source: source.id,
+            totalOffset: totalOffset,
+            size: memberSize,
+            reader: { [unowned self] in
+                let prev = self.evaluatingNode
+                self.evaluatingNode = Graph.noNode
+                defer { self.evaluatingNode = prev }
+                let sourceValue = self.read(source)
+                return withUnsafePointer(to: sourceValue) { ptr in
+                    UnsafeRawPointer(ptr).advanced(by: offset).assumingMemoryBound(to: Member.self).pointee
+                }
+            }
+        )
+    }
+
+    private func allocateOffsetIndirect<Member>(
+        source: AttributeID,
+        totalOffset: Int,
+        size: Int,
+        reader: @escaping () -> Any
+    ) -> Attribute<Member> {
+        let s = Int(source.index)
         let initialState: UInt16 = NodeState.hasValue | NodeState.indirect
         let seenVersion = table.state[s] & NodeState.hasValue != 0 ? table.versions[s] : 0
-        let id = allocate(IndirectNode<Field>(source: source.id, sourceSeenVersion: seenVersion), state: initialState)
-        offsetIndirects[id.index] = (accumulatedOffset(of: source.id) + offset, MemoryLayout<Field>.size)
-        offsetFieldReaders[id.index] = { [unowned self] in
-            let prev = self.evaluatingNode
-            self.evaluatingNode = Graph.noNode
-            defer { self.evaluatingNode = prev }
-            return self.read(source)[keyPath: keyPath]
-        }
+        let id = allocate(IndirectNode<Member>(source: source, sourceSeenVersion: seenVersion), state: initialState)
+        offsetIndirects[id.index] = (totalOffset, size)
+        offsetFieldReaders[id.index] = reader
         rebuildIndirectEdges(for: id.index)
-        return Attribute<Field>(id: id)
+        return Attribute<Member>(id: id)
     }
 }

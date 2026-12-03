@@ -100,10 +100,12 @@ extension Graph {
         if let running = ThreadLocalGraph.current() {
             precondition((running === self || running.graphTag == self.graphTag) && id.graphTag == graphTag, "a rule cannot read an attribute of another graph")
             guard table.isLive(id) else { return nil }
+            if table.state[Int(id.index)] & NodeState.indirect != 0, resolveTerminalLiveNode(id) == nil { return nil }
             return value(of: Attribute<Value>(id: id))
         }
         if id.graphTag == graphTag {
             guard table.isLive(id) else { return nil }
+            if table.state[Int(id.index)] & NodeState.indirect != 0, resolveTerminalLiveNode(id) == nil { return nil }
             return value(of: Attribute<Value>(id: id))
         }
         guard let owner = GraphRegistry.graph(forTag: id.graphTag) else { return nil }
@@ -136,6 +138,7 @@ extension Graph {
             return owner.changedValue(of: weakAttribute, options: options)
         }
         guard table.isLive(id) else { return nil }
+        if table.state[Int(id.index)] & NodeState.indirect != 0, resolveTerminalLiveNode(id) == nil { return nil }
         return changedValue(of: Attribute<Value>(id: id), for: evaluatingNode, options: AGValueOptions(rawValue: options.rawValue))
     }
 }
