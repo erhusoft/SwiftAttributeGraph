@@ -22,6 +22,16 @@ extension StatefulRule {
 }
 
 extension StatefulRule {
+    /// Stores ``initialValue`` as the value of the attribute that is evaluating, when it is not nil (`StatefulRule._updateDefault`
+    /// in native AttributeGraph, `0x1b1a74a5c`: reads `Self.initialValue` and calls `_AGGraphSetOutputValue`). The graph never calls it
+    /// by itself; the pointer is not used. Like any write to the output value it needs an evaluating attribute.
+    public static func _updateDefault(_ pointer: UnsafeMutableRawPointer) {
+        guard let initial = Self.initialValue else { return }
+        withUnsafePointer(to: initial) { Graph.setOutputValue($0) }
+    }
+}
+
+extension StatefulRule {
     /// Runs ``updateValue(_:)`` on the rule stored at `pointer`, with a context for `attribute` (`StatefulRule._update(_:attribute:)` in
     /// native AttributeGraph). What the rule writes to the context becomes the value of `attribute`.
     public static func _update(_ pointer: UnsafeMutableRawPointer, attribute: AnyAttribute) {
