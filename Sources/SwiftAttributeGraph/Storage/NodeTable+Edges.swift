@@ -44,14 +44,20 @@ extension NodeTable {
                 edges[i].keepForNextPrune = false
                 edges[i].changed = versions[Int(edge.source)] != edge.seenVersion || edge.forcedChanged
                 edges[i].forcedChanged = false
+                // An edge kept for this run without being read by the rule: the version it saw moves to the current one, as native clears
+                // the changed bit when the run ends. `changed` above was already computed from the old version.
+                if edge.keepForNextPrune { edges[i].seenVersion = versions[Int(edge.source)] }
             }
         }
     }
 
-    /// Marks the edge from `source` into node `consumer` as read, with the current version of `source`.
+    /// Marks the edge from `source` into node `consumer` as read, with the current version of `source` when `advancesVersion`
+    /// (the consumer is the node that is running). An existing edge of a consumer that is not running keeps the version it saw, so a
+    /// later change of the source still reaches that consumer (native keeps no version: a repeated read only marks the edge used and
+    /// leaves its changed bit alone).
     ///
     /// Returns `nil` when the edge existed, or the index (ascending `source` order) where the new edge goes.
-    mutating func markRead(of source: UInt32, by consumer: Int, unprefetched: Bool) -> Int? {
+    mutating func markRead(of source: UInt32, by consumer: Int, unprefetched: Bool, advancesVersion: Bool = true) -> Int? {
         // Appending at the end is the common case for a new edge: rules usually read in ascending slot order.
         let count = inputs[consumer].count
         if count == 0 { return 0 }
@@ -62,7 +68,7 @@ extension NodeTable {
             if lastSource < source { return count }
             if lastSource == source {
                 edges[lastIndex].recordRead(unprefetched: unprefetched)
-                edges[lastIndex].seenVersion = version
+                if advancesVersion { edges[lastIndex].seenVersion = version }
                 return nil
             }
             var low = 0
@@ -73,7 +79,7 @@ extension NodeTable {
             }
             if edges[low].source == source {
                 edges[low].recordRead(unprefetched: unprefetched)
-                edges[low].seenVersion = version
+                if advancesVersion { edges[low].seenVersion = version }
                 return nil
             }
             return low

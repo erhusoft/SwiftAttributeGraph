@@ -4,8 +4,8 @@
 /// rule reads for the first time counts as changed, and so does every input on the first run. The context lives for one
 /// call of `updateValue` and must not be kept.
 public struct RuleContext<Value> {
-    private unowned(unsafe) let graph: Graph
-    private let node: UInt32
+    private unowned(unsafe) var graph: Graph
+    private var node: UInt32
     /// The value the attribute stands on when its node has none yet (the `initialValue` of a closure rule). Native
     /// `RuleContext` keeps nothing: reads and writes go to the value of the node that is evaluating.
     private let fallback: Value?
@@ -35,8 +35,15 @@ public struct RuleContext<Value> {
             Attribute<Value>(id: AttributeID(index: node, generation: graph.table.generations[Int(node)]))
         }
         set {
-            // Re-pointing the context to another attribute
-            precondition(graph.contains(newValue.id), "RuleContext: attribute is dead")
+            // Native only moves the attribute id the context holds (`0x1b1a7b5fc`): `update(body:)`, `changedValue` and
+            // `valueAndFlags` of this copy then act for the new attribute, while `value` and `hasValue` keep going to the
+            // node that is evaluating. The other copies of the context are untouched (measured, Debug and Release).
+            guard let newGraph = GraphRegistry.graph(forTag: newValue.id.graphTag) else {
+                preconditionFailure("RuleContext: attribute is dead")
+            }
+            precondition(newGraph.contains(newValue.id), "RuleContext: attribute is dead")
+            graph = newGraph
+            node = newValue.id.index
         }
     }
 

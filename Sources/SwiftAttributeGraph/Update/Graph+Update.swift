@@ -986,7 +986,12 @@ extension Graph {
         let result = withoutUpdate { value(of: input) }
         let readerIndex = reader.id.index
         if table.state[Int(readerIndex)] & NodeState.isRule != 0 {
-            recordRead(of: input.id.index, by: readerIndex, keepForNextPrune: true)
+            let newEdgeIndex = recordRead(of: input.id.index, by: readerIndex, keepForNextPrune: true)
+            // A new edge of a reader that is dirty at that moment starts changed (native `Graph::add_input` copies the reader's dirty
+            // bit into the edge); `Graph.addInput` does the same. An existing edge keeps its state: a repeated read only marks it used.
+            if let position = newEdgeIndex, table.state[Int(readerIndex)] & NodeState.dirty != 0 {
+                table.inputs[Int(readerIndex)][position].forcedChanged = true
+            }
         }
         return result
     }
@@ -997,11 +1002,13 @@ extension Graph {
         recordRead(of: source, by: evaluatingNode)
     }
 
+    @discardableResult
     @usableFromInline func recordRead(of source: UInt32, by consumerNode: UInt32,
-                                     keepForNextPrune: Bool = false, unprefetched: Bool = false) {
+                                     keepForNextPrune: Bool = false, unprefetched: Bool = false) -> Int? {
         let consumer = Int(consumerNode)
         precondition(source != consumerNode, "a rule cannot read itself")
-        guard let low = table.markRead(of: source, by: consumer, unprefetched: unprefetched) else { return }
+        guard let low = table.markRead(of: source, by: consumer, unprefetched: unprefetched,
+                                        advancesVersion: consumerNode == evaluatingNode) else { return nil }
         let version = table.versions[Int(source)]
 
         // New edge, appended or inserted in the middle: the same bookkeeping for both. The reader is always
@@ -1016,6 +1023,7 @@ extension Graph {
         if subgraphs.context(of: table.owner(at: consumerNode)) != subgraphs.context(of: table.owner(at: source)) {
             table.state[consumer] |= NodeState.hasCrossContextInput
         }
+        return low
     }
 
     /// Removes the edges that the rule did not read in its last run (mark-and-sweep preserving ascending `source` order).
