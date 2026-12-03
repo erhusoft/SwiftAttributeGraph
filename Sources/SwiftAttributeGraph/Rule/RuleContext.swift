@@ -125,28 +125,36 @@ public struct RuleContext<Value> {
         graph.valueAndFlags(of: attribute, for: node, options: options)
     }
 
-    /// Reads `weakAttribute` if its target is still alive (recording a dependency) and reports whether it changed
-    /// since the previous run, or returns `nil` if the target was freed.
+    /// Reads `weakAttribute` if its target is still alive and reports whether it changed, or returns `nil` if the weak
+    /// attribute is empty or its target was freed.
+    ///
+    /// Local extension: native AttributeGraph has no `RuleContext.changedValue(of: WeakAttribute)` (neither the binary nor
+    /// its `.swiftinterface`), so this is not native parity. It resolves the target and then behaves exactly like
+    /// ``changedValue(of:options:)`` for that attribute (the edge goes to this context's attribute), as the
+    /// `OptionalAttribute` overload does.
     public func changedValue<T>(of weakAttribute: WeakAttribute<T>) -> (value: T, changed: Bool)? {
-        guard let id = weakAttribute.id, graph.contains(id) else { return nil }
-        let attribute = Attribute<T>(id: id)
-        let value = graph.read(attribute)
-        return (value, graph.inputChanged(of: node, attribute: attribute))
+        guard let attribute = graph.attribute(of: weakAttribute) else { return nil }
+        return changedValue(of: attribute)
     }
 
     /// Reads `attribute` as a dependency of this rule (`RuleContext.subscript(Attribute)`).
     public subscript<T>(attribute: Attribute<T>) -> T {
-        graph.value(of: attribute)
+        graph.contextValue(of: attribute, for: node)
     }
 
-    /// Reads `weakAttribute` if live as a dependency of this rule (`RuleContext.subscript(WeakAttribute)`).
+    /// Reads `weakAttribute` if live as a dependency of this context's attribute (`RuleContext.subscript(WeakAttribute)`):
+    /// natively `_AGWeakAttributeGetAttribute`, then `_AGGraphGetInputValue(attribute, resolved, 0)` as the `Attribute`
+    /// subscript does. An empty or dead weak returns `nil` without touching the graph.
     public subscript<T>(weakAttribute: WeakAttribute<T>) -> T? {
-        graph.value(of: weakAttribute)
+        guard let attribute = graph.attribute(of: weakAttribute) else { return nil }
+        return graph.contextValue(of: attribute, for: node)
     }
 
-    /// Reads `optionalAttribute` if present as a dependency of this rule (`RuleContext.subscript(OptionalAttribute)`).
+    /// Reads `optionalAttribute` if present as a dependency of this context's attribute
+    /// (`RuleContext.subscript(OptionalAttribute)`); `nil` returns `nil` without touching the graph.
     public subscript<T>(optionalAttribute: OptionalAttribute<T>) -> T? {
-        graph.value(of: optionalAttribute)
+        guard let attribute = optionalAttribute.attribute else { return nil }
+        return graph.contextValue(of: attribute, for: node)
     }
 }
 

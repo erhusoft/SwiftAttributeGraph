@@ -73,12 +73,21 @@ import Testing
     private final class State { var t = 0, d = 0, step = 0; var flags: [Bool] = [] }
 
     /// Same scenario as the native probe: `drv` (the evaluating rule) reads `a` through a context, `t` reads `b`.
-    @MainActor static func run(_ row: Row) -> Row {
+    @MainActor static func run(_ row: Row, any: Bool = false) -> Row {
         let graph = Graph()
         let a = graph.makeInput(1), b = graph.makeInput(10), tick = graph.makeInput(0)
         let s = State()
         let t = graph.makeRule { () -> Int in s.t += 1; return b.value }
         func read(_ c: RuleContext<Int>) {
+            if any {
+                let c = AnyRuleContext(c)
+                switch row.api {
+                case .cv: s.flags.append(c.changedValue(of: a).changed)
+                case .vf: s.flags.append(c.valueAndFlags(of: a).flags.contains(.changed))
+                case .sub: _ = c[a]
+                }
+                return
+            }
             switch row.api {
             case .cv: s.flags.append(c.changedValue(of: a).changed)
             case .vf: s.flags.append(c.valueAndFlags(of: a).flags.contains(.changed))
@@ -109,16 +118,21 @@ import Testing
     }
 
     /// Cells where the context names another rule: native registers the edge on that rule (`t` reruns after the change, the
-    /// evaluating rule does not), the engine registers it on the evaluating rule. Cells that already agree are checked normally.
+    /// evaluating rule does not) and `changed` is the edge's own flag.
     @MainActor @Test(arguments: native.filter { $0.owner == .other })
-    func otherContextAgainstNative(_ expected: Row) {
-        let actual = Self.run(expected)
-        if actual == expected {
-            #expect(actual == expected)
-        } else {
-            withKnownIssue("the engine records the read on the evaluating rule, native on the context's rule") {
-                #expect(actual == expected)
-            }
-        }
+    func otherContextMatchesNative(_ expected: Row) {
+        #expect(Self.run(expected) == expected)
+    }
+
+    /// `AnyRuleContext` makes the same native call (`_AGGraphGetInputValue`) for `changedValue`, `valueAndFlags` and the
+    /// subscript, and gave the same results as `RuleContext` in every cell (probe `rm` with `acv`, `avf`, `asub`; Debug = Release).
+    @MainActor @Test(arguments: native.filter { $0.owner == .own })
+    func anyOwnContextMatchesNative(_ expected: Row) {
+        #expect(Self.run(expected, any: true) == expected)
+    }
+
+    @MainActor @Test(arguments: native.filter { $0.owner == .other })
+    func anyOtherContextMatchesNative(_ expected: Row) {
+        #expect(Self.run(expected, any: true) == expected)
     }
 }

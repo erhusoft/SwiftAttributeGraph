@@ -119,29 +119,23 @@ extension Graph {
         return value(of: weakAttribute)
     }
 
-    /// Reads the value of `weakAttribute` and reports whether it changed since the running rule's previous evaluation
-    /// (or since the attribute was last verified when called outside a rule), or returns `nil` if the target was freed.
+    /// Reads the value of `weakAttribute` and reports whether it changed, or returns `nil` if the weak attribute is empty
+    /// or its target was freed (`_AGGraphGetWeakValue` in native AttributeGraph).
+    ///
+    /// Same contract as `Attribute.changedValue(options:)` for the resolved target: inside a rule without
+    /// ``ReadOptions/noDependency`` the read is an input of the running rule and `changed` is that edge's flag; outside a
+    /// rule or with `noDependency` no edge is recorded and `changed` follows native `Graph::value_ref`: `true` only when this
+    /// read brings up to date a rule that had no value, or was dirty and changed its value [O].
     public func changedValue<Value>(of weakAttribute: WeakAttribute<Value>, options: ReadOptions = []) -> (value: Value, changed: Bool)? {
         assertOwnThread()
-        if options.contains(.noDependency) {
-            return withoutUpdate {
-                guard let val = value(of: weakAttribute) else { return nil }
-                return (val, false)
-            }
-        }
         guard let id = weakAttribute.id else { return nil }
         if id.graphTag != graphTag {
-            precondition(ThreadLocalGraph.current() == nil, "a rule cannot read an attribute of another graph")
+            precondition(options.contains(.noDependency) || ThreadLocalGraph.current() == nil,
+                         "a rule cannot read an attribute of another graph")
             guard let owner = GraphRegistry.graph(forTag: id.graphTag) else { return nil }
             return owner.changedValue(of: weakAttribute, options: options)
         }
         guard table.isLive(id) else { return nil }
-        let attr = Attribute<Value>(id: id)
-        let node = evaluatingNode
-        let val = value(of: attr)
-        if node != Graph.noNode {
-            return (val, inputChanged(of: node, attribute: attr))
-        }
-        return (val, false)
+        return changedValue(of: Attribute<Value>(id: id), for: evaluatingNode, options: AGValueOptions(rawValue: options.rawValue))
     }
 }

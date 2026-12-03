@@ -53,22 +53,20 @@ import Testing
     /// reader), also when the context was never reassigned and in all four situations (`ra … uc`: `tRuns` 2 in native,
     /// 1 in the engine, which records the read on the evaluating node). Open: the engine only knows the evaluating frame.
     @Test func aReadThroughAContextBelongsToTheContextsAttribute() {
-        withKnownIssue("the engine records the dependency on the evaluating node, native on the context's attribute") {
-            let graph = Graph()
-            let a = graph.makeInput(1)
-            let box = Box()
-            let t = graph.makeRule { () -> Int in box.tRuns += 1; return 100 }
-            let r = graph.makeStatefulRule { (c: inout RuleContext<Int>) in
-                _ = a.value
-                _ = RuleContext(attribute: t).changedValue(of: a)
-                c.value = 1
-            }
-            _ = graph.value(of: t); _ = graph.value(of: r)
-            graph.setValue(2, for: a)
-            _ = graph.value(of: r)
-            _ = graph.value(of: t)
-            #expect(box.tRuns == 2)
+        let graph = Graph()
+        let a = graph.makeInput(1)
+        let box = Box()
+        let t = graph.makeRule { () -> Int in box.tRuns += 1; return 100 }
+        let r = graph.makeStatefulRule { (c: inout RuleContext<Int>) in
+            _ = a.value
+            _ = RuleContext(attribute: t).changedValue(of: a)
+            c.value = 1
         }
+        _ = graph.value(of: t); _ = graph.value(of: r)
+        graph.setValue(2, for: a)
+        _ = graph.value(of: r)
+        _ = graph.value(of: t)
+        #expect(box.tRuns == 2)
     }
 
     /// Native `_AGGraphGetInputValue` (`0x1b1a6d834`) adds the edge to the reader the caller names and, when the source changes

@@ -193,9 +193,12 @@ import Testing
         #expect(g1.value(of: weak1, options: .noDependency) == 60)
         #expect(counter1.runs == 5)
 
+        // Outside a rule, native `_AGGraphGetWeakValue` -> `Graph::value_ref` reports `changed = true` when the read brings a
+        // dirty rule up to date and its value changes (D-W2; probe `w2` `ruleDirtyChg|out`, Debug = Release). Later reads of
+        // the now clean target report `false`.
         g1.setValue(60, for: src1)
         let cv0 = weak1.changedValue(options: [])
-        #expect(cv0?.value == 70 && cv0?.changed == false)
+        #expect(cv0?.value == 70 && cv0?.changed == true)
         let cv2 = weak1.changedValue(options: .dependency)
         #expect(cv2?.value == 70 && cv2?.changed == false)
         let cv4 = weak1.changedValue(options: .noDependency)

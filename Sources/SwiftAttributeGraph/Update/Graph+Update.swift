@@ -248,8 +248,17 @@ extension Graph {
             let value = withoutUpdate { self.value(of: attribute) }
             return (value, [])
         }
-        let value = self.value(of: attribute, options: readOptions)
-        var flags: AGChangedValueFlags = (inputChanged(of: consumer, source: attribute.id.index) ?? true) ? .changed : []
+        // A context that names another attribute than the one that is evaluating: native `_AGGraphGetInputValue` adds the edge to the
+        // attribute the context holds and reports the edge's own changed bit (measured with `RuleContext` and `AnyRuleContext`).
+        let value: Value
+        var flags: AGChangedValueFlags
+        if consumer != evaluatingNode {
+            value = withoutUpdate { self.value(of: attribute, options: readOptions) }
+            flags = (recordExternalRead(of: attribute.id.index, by: consumer) ?? true) ? .changed : []
+        } else {
+            value = self.value(of: attribute, options: readOptions)
+            flags = (inputChanged(of: consumer, source: attribute.id.index) ?? true) ? .changed : []
+        }
         if options.contains(.inputOptionsSyncMainRef),
            !_isPOD(Value.self),
            sourceRequiresMainRef(attribute.id) {
@@ -984,16 +993,42 @@ extension Graph {
     public func inputValue<Value>(of input: Attribute<Value>, for reader: AnyAttribute) -> Value {
         assertOwnThread()
         let result = withoutUpdate { value(of: input) }
-        let readerIndex = reader.id.index
-        if table.state[Int(readerIndex)] & NodeState.isRule != 0 {
-            let newEdgeIndex = recordRead(of: input.id.index, by: readerIndex, keepForNextPrune: true)
-            // A new edge of a reader that is dirty at that moment starts changed (native `Graph::add_input` copies the reader's dirty
-            // bit into the edge); `Graph.addInput` does the same. An existing edge keeps its state: a repeated read only marks it used.
-            if let position = newEdgeIndex, table.state[Int(readerIndex)] & NodeState.dirty != 0 {
-                table.inputs[Int(readerIndex)][position].forcedChanged = true
-            }
-        }
+        recordExternalRead(of: input.id.index, by: reader.id.index)
         return result
+    }
+
+    /// Reads `attribute` for the reader a context holds (`RuleContext`/`AnyRuleContext` subscript): the node that is evaluating reads
+    /// as usual; another reader gets the edge, as `inputValue(of:for:)` does.
+    func contextValue<Value>(of attribute: Attribute<Value>, for consumer: UInt32) -> Value {
+        if consumer == evaluatingNode || consumer == Graph.noNode { return value(of: attribute) }
+        let result = withoutUpdate { value(of: attribute) }
+        recordExternalRead(of: attribute.id.index, by: consumer)
+        return result
+    }
+
+    /// Records the edge `source -> reader` for a reader that is not the node that is evaluating (`input_value_ref_slow` →
+    /// `add_input`). A new edge of a reader that is dirty at that moment starts changed (native copies the reader's dirty bit into
+    /// the edge); an existing edge keeps its state: a repeated read only marks it used. Returns whether the edge is changed now
+    /// (its source moved since the version it saw, or it was flagged), or `nil` when the reader is not a rule and no edge exists.
+    @discardableResult
+    func recordExternalRead(of source: UInt32, by reader: UInt32) -> Bool? {
+        let r = Int(reader)
+        guard table.state[r] & NodeState.isRule != 0 else { return nil }
+        let newEdgeIndex = recordRead(of: source, by: reader, keepForNextPrune: true)
+        if let position = newEdgeIndex, table.state[r] & NodeState.dirty != 0 {
+            table.inputs[r][position].forcedChanged = true
+        }
+        let edges = table.inputs[r]
+        var low = 0, high = edges.count
+        while low < high {
+            let mid = (low + high) >> 1
+            let midSource = edges[mid].source
+            if midSource == source {
+                return table.versions[Int(source)] != edges[mid].seenVersion || edges[mid].forcedChanged
+            }
+            if midSource < source { low = mid + 1 } else { high = mid }
+        }
+        return nil
     }
 
     /// Records that the running rule read `source`. Edges are kept sorted by ascending `source` index; edges not

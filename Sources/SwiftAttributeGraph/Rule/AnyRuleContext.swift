@@ -61,17 +61,21 @@ public struct AnyRuleContext: Equatable {
 
     /// Reads `attribute` as a dependency (`AnyRuleContext.subscript(Attribute)`).
     public subscript<Value>(attribute: Attribute<Value>) -> Value {
-        graph.value(of: attribute)
+        graph.contextValue(of: attribute, for: node)
     }
 
-    /// Reads `weakAttribute` if live as a dependency (`AnyRuleContext.subscript(WeakAttribute)`).
+    /// Reads `weakAttribute` if live as a dependency of this context's attribute (`AnyRuleContext.subscript(WeakAttribute)`,
+    /// same native path as `RuleContext`). An empty or dead weak returns `nil` without touching the graph.
     public subscript<Value>(weakAttribute: WeakAttribute<Value>) -> Value? {
-        graph.value(of: weakAttribute)
+        guard let attribute = graph.attribute(of: weakAttribute) else { return nil }
+        return graph.contextValue(of: attribute, for: node)
     }
 
-    /// Reads `optionalAttribute` if present as a dependency (`AnyRuleContext.subscript(OptionalAttribute)`).
+    /// Reads `optionalAttribute` if present as a dependency of this context's attribute
+    /// (`AnyRuleContext.subscript(OptionalAttribute)`); `nil` returns `nil` without touching the graph.
     public subscript<Value>(optionalAttribute: OptionalAttribute<Value>) -> Value? {
-        graph.value(of: optionalAttribute)
+        guard let attribute = optionalAttribute.attribute else { return nil }
+        return graph.contextValue(of: attribute, for: node)
     }
 
     /// Whether both contexts are for the same node of the same graph.
