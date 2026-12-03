@@ -746,6 +746,7 @@ public final class Graph {
         } else {
             table.state[n] &= ~NodeState.dirty
         }
+        markChangedEdges(of: index)
         if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
         if let oldVal, let newVal {
             evaluateEdgeComparators(for: index, oldValue: oldVal, newValue: newVal)
@@ -788,6 +789,7 @@ public final class Graph {
             indirectsWithOffsetInChain.remove(index)
         }
         table.state[n] |= NodeState.dirty
+        markChangedEdges(of: index)
         if table.state[n] & NodeState.observed != 0 { queueNotification(index) }
         propagateDirty(from: index)
         flushNotifications()

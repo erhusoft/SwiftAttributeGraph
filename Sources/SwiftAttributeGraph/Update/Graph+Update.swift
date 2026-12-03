@@ -670,6 +670,7 @@ extension Graph {
         globalVersion &+= 1
         changeCount &+= 1
         table.versions[index] &+= 1
+        markChangedEdges(of: node)
         if table.state[index] & NodeState.observed != 0 { queueNotification(node) }
         propagateDirty(from: node)
         flushNotifications()
@@ -691,6 +692,7 @@ extension Graph {
         globalVersion &+= 1
         changeCount &+= 1
         table.versions[index] &+= 1
+        markChangedEdges(of: UInt32(index), oldValue: oldValue, newValue: oldValue == nil ? nil : value)
         if table.state[index] & NodeState.observed != 0 { queueNotification(UInt32(index)) }
         if let oldValue {
             evaluateEdgeComparators(for: UInt32(index), oldValue: oldValue, newValue: value)
@@ -746,6 +748,15 @@ extension Graph {
             let node = s.frames[top].node
             let n = Int(node)
             if s.frames[top].isCancelled {
+                // A resumable rule cancelled while suspended (`next < 0`) has already run some steps: it retries like a cancelled step.
+                // The input it was waiting on becomes an edge now, as a closure rule's synchronous read records it before the read's
+                // update: the retry brings it up to date before its first step and sees it as changed.
+                if s.frames[top].next < 0 {
+                    if s.frames[top].waiting != Graph.noNode { recordRead(of: s.frames[top].waiting, by: node) }
+                    cancelResumableEvaluation(of: n)
+                    s.frames.removeLast()
+                    continue
+                }
                 // Native pops a cancelled frame and only clears its updating bit: the node keeps the dirty and pending bits it had (`ver39`, 4b: 89, not 91).
                 s.table.state[n] = s.table.state[n] & ~NodeState.evaluating
                 s.frames.removeLast()
@@ -896,9 +907,15 @@ extension Graph {
         // also the one a rule just computed, not only the one written to an input.
         let oldValueForEdges: Any? = hasPartialEdgeComparison && s.table.state[n] & NodeState.hasValue != 0
             ? s.table.box(at: node).boxedValue() : nil
+        s.runningBodies.append(node)
+        s.runningBodyCount &+= 1
         var changed = s.table.box(at: node).evaluate(in: self, node: node)
+        s.runningBodyCount &-= 1
+        s.runningBodies.removeLast()
         if !s.outputWrites.isEmpty, s.outputWrites.remove(node) != nil { changed = true }
+        var newValueForEdges: Any? = nil
         if changed, let oldValueForEdges, let newValue = s.table.box(at: node).boxedValue() {
+            newValueForEdges = newValue
             evaluateEdgeComparators(for: node, oldValue: oldValueForEdges, newValue: newValue)
         }
 
@@ -912,9 +929,12 @@ extension Graph {
             // edges of a rule that had no value, and a rule that read nothing, or whose inputs had not changed, stays clean.
             // The edges that were changed keep that: the version they saw is made to differ from the current one, so the next read finds them changed
             // and runs the rule, with no pending bit (native reports 89 for a cancelled rule, not 91).
+            // The edges read in the cancelled run keep their used bit `0x10` too, which no path clears when a run begins: they survive the next
+            // complete run, which clears it at its end (loop `0x1b1a4e928` clears and prunes only when `state & 9 == 1`; D-L1, probe `lim` `d`).
             s.table.inputs[n].withUnsafeMutableBufferPointer { edges in
-                for i in edges.indices where edges[i].changed {
-                    edges[i].seenVersion = s.table.versions[Int(edges[i].source)] &- 1
+                for i in edges.indices {
+                    if edges[i].changed { edges[i].seenVersion = s.table.versions[Int(edges[i].source)] &- 1 }
+                    if edges[i].read { edges[i].keepForNextPrune = true }
                 }
             }
             s.table.state[n] = (s.table.state[n] & ~(NodeState.evaluating | NodeState.pending)) | NodeState.dirty | NodeState.hasValue
@@ -923,6 +943,7 @@ extension Graph {
                 s.globalVersion &+= 1
                 s.changeCount &+= 1
                 s.table.versions[n] &+= 1
+                markChangedEdges(of: node, oldValue: oldValueForEdges, newValue: newValueForEdges)
             }
             return
         }
@@ -939,6 +960,7 @@ extension Graph {
             s.globalVersion &+= 1
             s.changeCount &+= 1
             s.table.versions[n] &+= 1
+            markChangedEdges(of: node, oldValue: oldValueForEdges, newValue: newValueForEdges)
         }
         settleStaysDirty(node)
     }

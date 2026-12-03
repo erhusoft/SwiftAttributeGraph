@@ -44,6 +44,14 @@ final class GraphStorage {
 
     // Update machinery.
     @exclusivity(unchecked) var frames: [UpdateFrame] = []
+    /// The nodes whose rule body is running, innermost last: the readers that see a stored value change as it happens
+    /// (``Graph/markChangedEdges(of:)``).
+    @exclusivity(unchecked) var runningBodies: [UInt32] = []
+    /// `runningBodies.count`, kept apart so the check that every stored value makes is one integer load.
+    @exclusivity(unchecked) var runningBodyCount = 0
+    /// The nodes the walk of ``Graph/markChangedEdges(of:)`` reached, reused from one write to the next: a new array and set per
+    /// write cost ~300 ns in a write through an offset indirect [O].
+    @exclusivity(unchecked) var markWalk: [UInt32] = []
     var nestedUpdateDepth = 0
     var maxNestedUpdateDepth = 0
     var stackMarginBytes = Graph.defaultStackMarginBytes
