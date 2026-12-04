@@ -136,6 +136,8 @@ enum ComparisonLayout {
     /// too, as native's background queue would right after the miss, so its fields' entries are warm afterwards.
     static func fetch(_ type: Any.Type, lowByte: UInt8, synchronously: Bool) -> Fetched {
         let ready = ComparisonLayoutCache.shared.fetch(type, lowByte: lowByte, synchronously: synchronously)
+        // With the background queue the layout is built there; a cold request builds nothing on this thread.
+        if !ready && ComparisonLayoutCache.buildsLayoutsInBackground { return .cold }
         let built = layout(of: type, mode: lowByte)
         return ready ? .ready(built) : .cold
     }

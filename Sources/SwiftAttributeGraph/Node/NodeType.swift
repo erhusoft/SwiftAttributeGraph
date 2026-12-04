@@ -61,7 +61,7 @@
         if (offset == 0 && size == full) || offset + size > full { return false }
         var layout: ComparisonLayout.Layout? = nil
         if let mode = nativeMode?.rawValue {
-            if !edgeLayoutFound && !layoutPending,
+            if !edgeLayoutFound && (!layoutPending || ComparisonLayoutCache.buildsLayoutsInBackground),
                case let .ready(found) = ComparisonLayout.fetch(Value.self, lowByte: mode, synchronously: false) {
                 edgeLayout = found
                 edgeLayoutFound = true

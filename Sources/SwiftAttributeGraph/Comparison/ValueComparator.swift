@@ -32,6 +32,13 @@ enum ValueComparator {
                 if let mode = coldMode ?? (policy == .comparison(.equatableAlways) ? .equatableAlways : nil) {
                     ValueComparator.fetchLayoutOnFirstWrite(of: type, mode: mode, then: isEqual)
                 }
+                // Native `Graph::intern_type` (15.8.3 `0x1b1a5428c`), for a type new to the graph and with `AG_PREFETCH_LAYOUTS` set, asks
+                // for the layout of the value type in `flags & 3` with priority -1 (`0x1b1a54370`): the entry its first write asks for.
+                // Only with the background queue; the engine's queue takes requests in order, so the priority has no counterpart.
+                if ComparisonLayoutCache.buildsLayoutsInBackground && ComparisonLayoutCache.prefetchesLayoutsOnCreation,
+                   let mode = type.nativeMode {
+                    _ = ComparisonLayout.fetch(Value.self, lowByte: mode.rawValue, synchronously: false)
+                }
                 found = type
                 types[key] = found
             }
@@ -86,13 +93,17 @@ enum ValueComparator {
         type.isEqual = { [unowned type] left, right in
             guard case .ready = ComparisonLayout.fetch(Value.self, lowByte: mode.rawValue, synchronously: false) else {
                 type.layoutPending = true
-                type.isEqual = { [unowned type] left, right in
-                    type.layoutPending = false
-                    type.isEqual = isEqual
-                    return isEqual(left, right)
+                // With the background queue every write asks again until the layout is published; otherwise the next one uses it.
+                if !ComparisonLayoutCache.buildsLayoutsInBackground {
+                    type.isEqual = { [unowned type] left, right in
+                        type.layoutPending = false
+                        type.isEqual = isEqual
+                        return isEqual(left, right)
+                    }
                 }
                 return bitwiseEqual(left, right)
             }
+            type.layoutPending = false
             type.isEqual = isEqual
             return isEqual(left, right)
         }
