@@ -76,7 +76,7 @@ extension Rule where Self: Hashable {
                         typed.deinitialize(count: 1)
                         typed.deallocate()
                     },
-                    update: inner, typeName: String(describing: Self.self),
+                    update: inner, typeName: String(describing: Self.self), ruleType: Self.self,
                     type: graph.comparators.nodeType(.viewValue, for: Value.self))
                 return Attribute<Value>(id: graph.allocateTypeRule(node))
             }!

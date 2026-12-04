@@ -11,8 +11,16 @@ import ucrt
 final class ComparisonLayoutCache: @unchecked Sendable {
     static let shared = ComparisonLayoutCache()
 
+    /// An entry: the type and the comparison mode, as native keys `TypeDescriptorCache` by the type and the low byte of the options
+    /// (`0x1b1a62c90`: `orr x1, x21, x20` with `w21 = options & 0xff`). Each mode has its own cold miss: a request in one mode warms no
+    /// other (`Results/LayoutCacheKey-2026-12-03`: after `compareValues(options: 0x102)` a mode-3 write is still cold).
+    private struct Key: Hashable {
+        let type: ObjectIdentifier
+        let mode: UInt8
+    }
+
     private let lock = NSLock()
-    private var readyTypes: Set<ObjectIdentifier> = []
+    private var readyKeys: Set<Key> = []
 
     private init() {}
 
@@ -24,15 +32,21 @@ final class ComparisonLayoutCache: @unchecked Sendable {
         return atoi(value) != 0
     }()
 
-    /// Returns readiness, modeling asynchronous construction as a deterministic cold miss followed by a warm lookup.
-    /// The cache is the process's, keyed by type, as native's (`TypeDescriptorCache`, keyed by the type and the low byte of the
-    /// options): its users are the mode-3 comparisons, `compareValues(_:_:options:)` and a stored value (``ValueComparator``).
-    func fetch(_ type: Any.Type, synchronously: Bool) -> Bool {
-        let key = ObjectIdentifier(type)
+    /// Returns readiness of the layout of `type` in `mode`, modeling asynchronous construction as a deterministic cold miss followed
+    /// by a warm lookup. The cache is the process's, as native's: its users are `compareValues` in modes 2 and 3, an input write in
+    /// mode 3, a native rule's output in modes 2 and 3 (``ValueComparator``) and ``__AGPrefetchCompareValues(_:_:_:)``.
+    func fetch(_ type: Any.Type, mode: ComparisonMode, synchronously: Bool) -> Bool {
+        fetch(type, lowByte: mode.rawValue, synchronously: synchronously)
+    }
+
+    /// ``fetch(_:mode:synchronously:)`` with the low byte of the options as it comes: native keys a byte above 3 too
+    /// (``__AGPrefetchCompareValues(_:_:_:)``).
+    func fetch(_ type: Any.Type, lowByte: UInt8, synchronously: Bool) -> Bool {
+        let key = Key(type: ObjectIdentifier(type), mode: lowByte)
         lock.lock()
         defer { lock.unlock() }
-        if readyTypes.contains(key) { return true }
-        readyTypes.insert(key)
+        if readyKeys.contains(key) { return true }
+        readyKeys.insert(key)
         return synchronously || !Self.buildsLayoutsAsynchronously
     }
 }

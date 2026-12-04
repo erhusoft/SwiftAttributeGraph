@@ -1,17 +1,50 @@
 /// The page table of a graph, as native AttributeGraph keeps it (`ver35`, `ver36`, `ver37`): pages of 512 bytes numbered from 1, a subgraph takes one when
 /// its next allocation does not fit in the page it is filling, and gives all of them back when it is freed; the lowest page that was given back is
-/// taken first. What was left at the end of a page it left behind stays as a free block for a later request of the same size class.
+/// taken first. Each subgraph keeps a list of free blocks, as native `zone` does (`_free_bytes`): what was left at the end of a page it left
+/// behind and the old block of an edge vector that moved (see `SubgraphTable.reallocEdgeBlock`).
 ///
 /// A class so that ``SubgraphTable``, which the compiler copies whole in some calls, holds one reference and not one field per piece of state.
+/// Its state is reached only from the graph's own thread, through ``SubgraphTable``, so its accesses are not checked at run time, as
+/// those of `GraphStorage`.
 final class PageTable {
     /// The page a subgraph is filling now, the first page it took, and the others (rare). 0 means none.
-    private var current: [UInt32] = []
-    private var first: [UInt32] = []
-    private var more: [Int: [UInt32]] = [:]
-    /// What was left at the end of the pages a subgraph left behind: size, index of the page among the subgraph's own, and position in it.
-    private var remnants: [Int: [(size: Int32, page: Int32, start: Int32)]] = [:]
-    private var next: UInt32 = 1
-    private var free: [UInt32] = []   // a binary min-heap
+    @exclusivity(unchecked) private var current: [UInt32] = []
+    @exclusivity(unchecked) private var first: [UInt32] = []
+    @exclusivity(unchecked) private var more: [Int: [UInt32]] = [:]
+    /// The free blocks of a subgraph of one size, in three stacks by the alignment of their start (4, 8, 16 or more), the most recent
+    /// last in each. `sequence` orders blocks across the stacks, so the most recent block that fits a request is the top of one of them:
+    /// the same block native's list gives, found without walking it (walking one list made 100,000 rules of three inputs in a subgraph 11.6 times slower [O]).
+    private struct FreeBlocks {
+        var stacks: [[(page: Int32, start: Int32, sequence: UInt64)]] = [[], [], []]
+
+        /// Removes and returns the most recent block whose start is aligned to `align`.
+        mutating func take(align: Int32) -> (page: Int32, start: Int32)? {
+            var stack = -1, index = -1
+            var newest: UInt64 = 0
+            if align > 16 {
+                // Only a start aligned to 16 can qualify, and not every one does (no value or vector of the engine asks for it).
+                guard let k = stacks[2].lastIndex(where: { $0.start & (align - 1) == 0 }) else { return nil }
+                (stack, index) = (2, k)
+            } else {
+                for c in (align <= 4 ? 0 : align <= 8 ? 1 : 2)..<3 {
+                    if let top = stacks[c].last, stack < 0 || top.sequence > newest { (stack, index, newest) = (c, stacks[c].count - 1, top.sequence) }
+                }
+                guard stack >= 0 else { return nil }
+            }
+            let block = stacks[stack].remove(at: index)
+            return (block.page, block.start)
+        }
+    }
+    /// The free blocks of each subgraph by size: `slots` maps a key (the subgraph in the high bits, the size in the low 32) to a place in
+    /// `pool`, which holds the blocks. A place stays when it empties; `keys` lists the sizes a subgraph has places for (it grows to a subgraph only when one gives a block), and its release
+    /// gives them back to `spare`. A miss reads the dictionary only: a `modify` of a missing key allocates the coroutine frame [O].
+    @exclusivity(unchecked) private var slots: [Int: Int] = [:]
+    @exclusivity(unchecked) private var pool: [FreeBlocks] = []
+    @exclusivity(unchecked) private var spare: [Int] = []
+    @exclusivity(unchecked) private var keys: [[Int32]] = []
+    @exclusivity(unchecked) private var freedBlocks: UInt64 = 0
+    @exclusivity(unchecked) private var next: UInt32 = 1
+    @exclusivity(unchecked) private var free: [UInt32] = []   // a binary min-heap
 
     func addSlot() {
         current.append(0)
@@ -26,26 +59,40 @@ final class PageTable {
 
     func currentPage(of subgraph: Int) -> UInt32 { current[subgraph] }
 
-    /// Takes a block of at most 16 bytes from what a page left, if one has exactly the size class asked for and the right alignment (the most
-    /// recent first; a request of at most 16 bytes never looks further than the few kept).
+    /// Takes a free block for a request that may reuse one (a value of at most 16 bytes or an edge vector), as native
+    /// `zone::alloc_bytes_recycle` (15.8.3 `0x1b1a4a010`): from the most recent block, the first of exactly `bytes` whose start is already
+    /// aligned. Native subtracts the sizes the other way round (`subs w16, w1, w17` after `b.hi` on `size > block`, then `cmp w16, #0xff;
+    /// b.ls`), so a larger block is never split [O].
     func takeRemnant(of subgraph: Int, bytes: Int32, align: Int32) -> (page: Int32, start: Int32)? {
-        guard !remnants.isEmpty, var blocks = remnants[subgraph] else { return nil }
-        let sizeClass = (bytes + 3) & ~3
-        guard let k = blocks.lastIndex(where: { $0.size == sizeClass && $0.start & (align - 1) == 0 }) else { return nil }
-        let block = blocks.remove(at: k)
-        remnants[subgraph] = blocks.isEmpty ? nil : blocks
-        return (block.page, block.start)
+        guard !slots.isEmpty, let place = slots[subgraph << 32 | Int(bytes)] else { return nil }
+        return pool[place].take(align: align)
     }
 
-    /// The subgraph leaves its page `local` with `offset` bytes used and starts another. Only what a request of at most 16 bytes can use is kept,
-    /// and no more than eight blocks per subgraph.
+    /// Gives a block back to the free list of the subgraph, as native does with the end of a page it leaves (`zone::alloc_slow`,
+    /// `0x1b1a49cec`) and with the old block of a vector that moved (`zone::realloc_bytes`, `0x1b1a49f1c`): its start is rounded up to 4 and
+    /// it is kept only if at least 8 bytes remain.
+    func giveBlock(of subgraph: Int, local: Int32, start: Int32, size: Int32) {
+        let aligned = (start + 3) & ~3
+        let remaining = size - (aligned - start)
+        guard remaining >= 8 else { return }
+        freedBlocks &+= 1
+        let stack = aligned & 15 == 0 ? 2 : aligned & 7 == 0 ? 1 : 0
+        let key = subgraph << 32 | Int(remaining)
+        let place: Int
+        if let known = slots[key] {
+            place = known
+        } else {
+            if let reused = spare.popLast() { place = reused } else { place = pool.count; pool.append(FreeBlocks()) }
+            slots[key] = place
+            if keys.count <= subgraph { keys.append(contentsOf: repeatElement([], count: subgraph + 1 - keys.count)) }
+            keys[subgraph].append(remaining)
+        }
+        pool[place].stacks[stack].append((local, aligned, freedBlocks))
+    }
+
+    /// The subgraph leaves its page `local` with `offset` bytes used and starts another: what is left at the end becomes a free block.
     func leave(subgraph: Int, local: Int32, offset: Int32) {
-        let size = (512 - offset) & ~3
-        guard size >= 4, size <= 16 else { return }
-        var blocks = remnants.removeValue(forKey: subgraph) ?? []
-        if blocks.count == 8 { blocks.removeFirst() }
-        blocks.append((size: size, page: local, start: offset))
-        remnants[subgraph] = blocks
+        giveBlock(of: subgraph, local: local, start: offset, size: 512 - offset)
     }
 
     /// Gives the subgraph a page (the lowest free one, or a new one).
@@ -98,6 +145,12 @@ final class PageTable {
         }
         first[subgraph] = 0
         current[subgraph] = 0
-        remnants.removeValue(forKey: subgraph)
+        guard subgraph < keys.count else { return }
+        for size in keys[subgraph] {
+            guard let place = slots.removeValue(forKey: subgraph << 32 | Int(size)) else { continue }
+            pool[place] = FreeBlocks()
+            spare.append(place)
+        }
+        keys[subgraph].removeAll()
     }
 }

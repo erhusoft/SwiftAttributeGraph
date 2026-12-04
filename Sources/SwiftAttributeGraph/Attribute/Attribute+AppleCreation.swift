@@ -37,13 +37,22 @@ extension Attribute {
     }
 
     /// An attribute computed by `rule`, made in the current subgraph (`Attribute.init(_:)` for a ``Rule`` in native AttributeGraph).
+    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``), cold on the type's first comparison
+    /// in modes 2 and 3 (``Graph/ruleOutputType(_:for:)``).
     public init<R: Rule>(_ rule: R) where Value == R.Value {
-        self = Attribute.graphOfTheCurrentSubgraph(creating: R.self).makeRule(rule)
+        let graph = Attribute.graphOfTheCurrentSubgraph(creating: R.self)
+        graph.assertOwnThread()
+        self = Attribute(id: graph.allocateTypeRule(TypeRuleNode(rule: rule, type: graph.ruleOutputType(R.comparisonMode, for: Value.self))))
     }
 
     /// An attribute computed by a stateful rule, made in the current subgraph (`Attribute.init(_:)` for a ``StatefulRule`` in native AttributeGraph).
+    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``), cold on the type's first comparison
+    /// in modes 2 and 3 (``Graph/ruleOutputType(_:for:)``).
     public init<R: StatefulRule>(_ rule: R) where Value == R.Value {
-        self = Attribute.graphOfTheCurrentSubgraph(creating: R.self).makeStatefulRule(rule)
+        let graph = Attribute.graphOfTheCurrentSubgraph(creating: R.self)
+        graph.assertOwnThread()
+        self = Attribute(id: graph.allocate(StatefulRuleNode(rule: rule, type: graph.ruleOutputType(R.comparisonMode, for: Value.self)),
+                                            state: NodeState.isRule | NodeState.dirty | NodeState.stateful))
     }
 }
 

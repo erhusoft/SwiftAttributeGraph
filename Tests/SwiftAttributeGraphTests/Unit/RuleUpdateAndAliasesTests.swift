@@ -52,7 +52,7 @@ import Testing
                 typed.deinitialize(count: 1); typed.deallocate()
             },
             update: { pointer, attribute in StatefulK._update(pointer, attribute: attribute) },
-            typeName: "StatefulK", type: graph.comparators.nodeType(.viewValue, for: Int.self))
+            typeName: "StatefulK", ruleType: StatefulK.self, type: graph.comparators.nodeType(.viewValue, for: Int.self))
         let attribute = graph.withCurrent(sg) { Attribute<Int>(id: graph.allocateTypeRule(node)) }
         #expect(graph.value(of: attribute) == 300)
         #expect(c.runs == 1)

@@ -24,6 +24,10 @@ final class GraphStorage {
     @exclusivity(unchecked) var subgraphObservers: [UInt32: [Observer]] = [:]
     @exclusivity(unchecked) var deferredInvalidations: [Subgraph] = []
     @exclusivity(unchecked) var nodeCaches: [UInt32: SubgraphNodeCache] = [:]
+    /// The cached node that the next node made takes the place of (`Graph.noNode`: none); see `Graph.cachedAttribute`.
+    @exclusivity(unchecked) var recyclingNode: UInt32 = Graph.noNode
+    /// The native layouts of the bodies and values the graph has placed (`nativeBodyLayout(of:)`), so a new node does not take a lock.
+    @exclusivity(unchecked) var nativeLayouts = NativeLayoutCache()
     @exclusivity(unchecked) var updateContexts: [WeakGraphContext] = []
     @exclusivity(unchecked) var nextGraphContextID: UInt32 = 1
     var nextSubgraphContextID: UInt32 = 2

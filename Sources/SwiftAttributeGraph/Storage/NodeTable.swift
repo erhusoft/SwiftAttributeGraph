@@ -1,3 +1,17 @@
+/// The room native gives the input or output edge vector of a node in the pages of a subgraph: the index of the page among the subgraph's
+/// own, the position in it and the size in bytes (0 before the first edge). See `SubgraphTable.reallocEdgeBlock`.
+struct EdgeBlock {
+    var page: Int32 = 0
+    var start: Int32 = 0
+    var size: Int32 = 0
+}
+
+/// The input and output edge vectors of one node, kept together so that making a node appends one element.
+struct EdgeBlocks {
+    var input = EdgeBlock()
+    var output = EdgeBlock()
+}
+
 /// Slot table of the nodes of a graph, as parallel arrays indexed by slot.
 ///
 /// The common part of a node (state bits, version, edges, owner) is not generic and holds no reference counting, which
@@ -15,6 +29,8 @@ struct NodeTable {
     var pages: [UInt32] = []
     /// The identifier native would give the node: where it sits in the page table of the graph (see `SubgraphTable.allocateInZoneNative`).
     var nativeOffsets: [UInt32] = []
+    /// Where native would keep the input vector of the node (in the node's subgraph) and its output vector (in the same subgraph).
+    var edgeBlocks: [EdgeBlocks] = []
     private(set) var owners: [UInt32] = []
     private(set) var boxes: [NodeBox?] = []
     /// The slots of freed nodes, by the native offset the node had. Native names an attribute by its offset in the page table, so a handle to a
@@ -54,6 +70,7 @@ struct NodeTable {
             boxes[i] = box
             pages[i] = 0
             nativeOffsets[i] = nativeOffset
+            edgeBlocks[i] = EdgeBlocks()
             return AttributeID(index: index, generation: generations[i])
         }
         generations.append(generationBase | 1)
@@ -66,6 +83,7 @@ struct NodeTable {
         boxes.append(box)
         pages.append(0)
         nativeOffsets.append(nativeOffset)
+        edgeBlocks.append(EdgeBlocks())
         return AttributeID(index: UInt32(generations.count - 1), generation: generations[generations.count - 1])
     }
 
@@ -82,6 +100,14 @@ struct NodeTable {
     func owner(at index: UInt32) -> UInt32 { owners[Int(index)] }
 
     /// Frees a slot: drops the node, bumps the generation (so old IDs stop resolving) and queues the slot for reuse.
+    /// Puts `box` in the live node `index` in place of its body, which is destroyed; the node keeps its slot, generation, state,
+    /// flags, edges and the value `box` adopts (see `Graph.cachedAttribute`).
+    mutating func replaceBox(at index: UInt32, with box: NodeBox) {
+        let i = Int(index)
+        boxes[i]?.destroyBody()
+        boxes[i] = box
+    }
+
     mutating func free(index: UInt32) {
         let i = Int(index)
         if state[i] & NodeState.indirect != 0 { liveIndirectCount -= 1 }

@@ -11,8 +11,9 @@ public enum ComparisonMode: UInt8, Hashable, Sendable {
 /// type uses its `==`. A non-trivial type that is not `Equatable` (a class without `==`, a closure) is compared by
 /// its bytes, that is, by identity.
 ///
-/// The cold behaviour of the native function (the first call, with asynchronous layouts, compares by bytes) is
-/// deliberately not reproduced.
+/// Cold, with asynchronous layouts, the first request of the entry (type, 2) in the process compares bytes. `compareValues` and a
+/// rule that keeps the default `comparisonMode` reproduce it (`ModeTwoColdLayoutTests`); the engine's own
+/// `.comparison(.equatableUnlessPOD)` policy has no native counterpart and stays warm.
 case equatableUnlessPOD
 /// Corresponds to `AGComparisonMode` 3 (EquatableAlways, options `0x103`), measured on macOS 15.7.9 with the
 /// `compare-values-103-102` scenario. An `Equatable` type is compared with its `==`, POD included (so `Double.nan`

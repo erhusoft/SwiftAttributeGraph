@@ -149,12 +149,12 @@ public final class Graph {
     func nativeOffset(of attribute: AnyAttribute) -> UInt32 { table.nativeOffsets[Int(attribute.id.index)] }
 
     func pageOfNewNode(_ box: NodeBox, in subgraph: UInt32) -> (page: UInt32, offset: UInt32) {
-        let (size, alignment) = box.layoutOfBody
+        let (size, alignment) = box.layoutOfBody(in: &storage.nativeLayouts)
         let mask = max(alignment, 1) - 1
         let node = subgraphs.allocateInZoneNative(of: subgraph, size: ((28 + mask) & ~mask) + size, alignment: alignment)
         if box.allocatesValueAtCreation {
             // An input: its value follows the node, aligned to the value; it may start another page (oracle `ver25`, inputs of 24, 32 and 64 bytes).
-            let value = box.layoutOfValue
+            let value = box.layoutOfValue(in: &storage.nativeLayouts)
             _ = subgraphs.allocateInZone(of: subgraph, size: value.size, alignment: value.alignment)
         }
         return node
@@ -603,6 +603,13 @@ public final class Graph {
         comparators.nodeType(comparison, for: Value.self)
     }
 
+    /// What the outputs of a native rule (`Attribute(_:)`) in `mode` share. Native compares each new output with options
+    /// `0x80000100 | mode` (`_AGGraphSetOutputValue`, `0x1b1a6e26c`), so in modes 2 and 3 the first comparison of the type in the
+    /// process asks for the layout and compares bytes (`Results/LayoutCacheKey-2026-12-03`, `out2/` and `out4/`).
+    func ruleOutputType<Value>(_ mode: ComparisonMode, for type: Value.Type) -> NodeType<Value> {
+        comparators.nodeType(.ruleOutput(mode), coldMode: mode == .equatableUnlessPOD ? mode : nil, for: Value.self)
+    }
+
     /// The non-generic end of ``makeInput(_:comparison:)``.
     @usableFromInline
     func allocateInput(_ node: NodeBox) -> AttributeID {
@@ -906,12 +913,25 @@ public final class Graph {
                      "attempting to create attribute with no subgraph")
         precondition(subgraphs.isLive(currentSubgraph), "the current subgraph was invalidated")
         precondition(!subgraphs.isFalling(index: currentSubgraph.index), "the current subgraph is being invalidated")
+        if storage.recyclingNode != Graph.noNode { return reuseCachedNode(with: box) }
         let placed = pageOfNewNode(box, in: currentSubgraph.index)
         let id = table.allocate(owner: currentSubgraph.index, box: box, state: state, version: 1, nativeOffset: placed.offset)
         table.pages[Int(id.index)] = placed.page
         createdNodeCount &+= 1
         subgraphs.add(member: id.index, to: currentSubgraph)
         return id
+    }
+
+    /// Puts the body of a new cache entry in the node of the entry it takes over, as native `Subgraph::cache_fetch` (15.8.3
+    /// `0x1b1a5d7b0`) does with `Node::update_self` after `Graph::remove_all_inputs`: the node keeps its identifier, value, flags and the
+    /// room of its edge vectors, and is marked dirty and pending (`state |= 3`) [O] (`CacheRecyclingTests`). No node is made.
+    private func reuseCachedNode(with box: NodeBox) -> AttributeID {
+        let node = storage.recyclingNode
+        storage.recyclingNode = Graph.noNode
+        box.adoptValue(of: table.box(at: node))
+        table.replaceBox(at: node, with: box)
+        table.state[Int(node)] |= NodeState.dirty | NodeState.pending
+        return AttributeID(index: node, generation: table.generations[Int(node)])
     }
 
     private func resolvedValueIfAvailable(of resolvedIndex: UInt32) -> Any? {

@@ -27,10 +27,10 @@
     var offsetSource: AttributeID? { nil }
 
     /// The size and alignment of what native stores in the node after its header: the body of a rule, the value of an input. Only used to
-    /// place the node in a page of its subgraph (`Graph.pageOfNewNode`); a node with no body counts as empty.
-    var layoutOfBody: (size: Int, alignment: Int) { (0, 1) }
+    /// place the node in a page of its subgraph (`Graph.pageOfNewNode`); a node with no body counts as empty. `cache` is the graph's.
+    func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { (0, 1) }
     /// The size and alignment of the value, which native allocates in the page when a rule first runs.
-    var layoutOfValue: (size: Int, alignment: Int) { (0, 1) }
+    func layoutOfValue(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { (0, 1) }
     /// The actual `MemoryLayout<Value>.size` of the stored value (unclamped, unlike ``layoutOfValue``).
     var valueByteSize: Int { 0 }
     /// Whether native allocates the value together with the node (an input has its value from the start), after it and aligned to the value.
@@ -59,6 +59,8 @@
 
     /// Invokes `_AttributeBody._destroySelf` when the stored body defines a custom destructor (e.g. ``ObservedAttribute``).
     func destroyBody() {}
+    /// Takes the value of `old`, the box this one replaces in the same node (`Node::update_self` keeps the value of the node).
+    func adoptValue(of old: NodeBox) {}
 
     @usableFromInline init() {}
 }
@@ -66,7 +68,10 @@
 /// A box holding a value of a known type.
 @usableFromInline class TypedNode<Value>: NodeBox {
     override func boxedValue() -> Any? { value }
-    override var layoutOfValue: (size: Int, alignment: Int) { nativeBodyLayout(of: Value.self) }
+    override func adoptValue(of old: NodeBox) {
+        if let old = old as? TypedNode<Value> { value = old.value }
+    }
+    override func layoutOfValue(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { cache.layout(of: Value.self) }
     override var valueByteSize: Int { MemoryLayout<Value>.size }
     // Release builds skip the dynamic exclusivity check on the value, read on every attribute read (see `Graph`).
     // Every access copies the value in or out; none stays open while user code runs.
@@ -148,7 +153,7 @@
 /// A rule given as a closure.
 @usableFromInline final class ClosureRuleNode<Value>: TypedNode<Value> {
     override var bodyTypeFlags: AttributeTypeFlags { [.mainThread] }
-    override var layoutOfBody: (size: Int, alignment: Int) { (16, 8) }
+    override func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { (16, 8) }
     @usableFromInline let body: () -> Value
 
     override var bodyType: Any.Type { (() -> Value).self }
@@ -176,7 +181,7 @@
 /// A rule given as a type that conforms to ``Rule``.
 @usableFromInline final class TypeRuleNode<R: Rule>: TypedNode<R.Value> {
     override var bodyTypeFlags: AttributeTypeFlags { R.flags }
-    override var layoutOfBody: (size: Int, alignment: Int) { nativeBodyLayout(of: R.self) }
+    override func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { cache.layout(of: R.self) }
     @usableFromInline var rule: R
 
     override var bodyType: Any.Type { R.self }
@@ -221,7 +226,7 @@
 /// A rule given as a type that conforms to ``StatefulRule``.
 final class StatefulRuleNode<R: StatefulRule>: TypedNode<R.Value> {
     override var bodyTypeFlags: AttributeTypeFlags { R.flags }
-    override var layoutOfBody: (size: Int, alignment: Int) { nativeBodyLayout(of: R.self) }
+    override func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { cache.layout(of: R.self) }
     var rule: R
 
     override var bodyType: Any.Type { R.self }
@@ -294,7 +299,7 @@ final class IndirectNode<Value>: AnyIndirectNode {
 /// A stateful rule given as a closure.
 final class ClosureStatefulRuleNode<Value>: TypedNode<Value> {
     override var bodyTypeFlags: AttributeTypeFlags { [.mainThread] }
-    override var layoutOfBody: (size: Int, alignment: Int) { (16, 8) }
+    override func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { (16, 8) }
     let body: (inout RuleContext<Value>) -> Void
 
     override var bodyType: Any.Type { ((inout RuleContext<Value>) -> Void).self }
@@ -320,17 +325,25 @@ final class RawCachedRuleNode<Value>: TypedNode<Value> {
     let destroyStorage: (UnsafeMutableRawPointer) -> Void
     let update: (UnsafeMutableRawPointer, AnyAttribute) -> Void
     let typeName: String
+    /// The type of the rule, which native keeps in the node as its body (`raw-cached-body` in
+    /// `tools/GraphContinuationProbe/Results/CachedResiduals-2026-12-03/min`).
+    let ruleType: Any.Type
     /// A heap copy of the value that ``Rule/_cachedValue(options:owner:hashValue:bodyPtr:update:)`` hands out as a pointer.
     private var exported: UnsafeMutablePointer<Value>?
 
     init(storage: UnsafeMutableRawPointer, destroyStorage: @escaping (UnsafeMutableRawPointer) -> Void,
-         update: @escaping (UnsafeMutableRawPointer, AnyAttribute) -> Void, typeName: String, type: NodeType<Value>) {
+         update: @escaping (UnsafeMutableRawPointer, AnyAttribute) -> Void, typeName: String, ruleType: Any.Type, type: NodeType<Value>) {
         self.storage = storage
+        self.ruleType = ruleType
         self.destroyStorage = destroyStorage
         self.update = update
         self.typeName = typeName
         super.init(value: nil, type: type)
     }
+
+    override func layoutOfBody(in cache: inout NativeLayoutCache) -> (size: Int, alignment: Int) { cache.layout(of: ruleType) }
+    override var bodyType: Any.Type { ruleType }
+    override var bodyPointer: UnsafeRawPointer { UnsafeRawPointer(storage) }
 
     deinit {
         destroyStorage(storage)

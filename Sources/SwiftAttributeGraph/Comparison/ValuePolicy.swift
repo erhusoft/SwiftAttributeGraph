@@ -20,6 +20,19 @@ public enum ValuePolicy: Hashable, Sendable {
     case comparison(ComparisonMode)
 }
 
+extension ValuePolicy {
+    /// The policy of the output of a rule whose body declares `mode` (`_AttributeBody.comparisonMode`). Native keeps the mode in the
+    /// attribute type's flags, and `_AGGraphSetOutputValue` (`0x1b1a6e26c`) compares each new output with options
+    /// `0x80000100 | flags & 3`. Measured on macOS 15.8.3 (`Results/LayoutCacheKey-2026-12-03/out4`, `RuleComparisonModeTests`):
+    /// - mode 3 compares the first output of the type in the process by its bytes and later ones with `==`, sharing the layout entry
+    ///   of inputs and `compareValues` (``ValueComparator`` installs the cold first request for `.comparison(.equatableAlways)`);
+    /// - modes 0 and 1 compare bytes, so a rebuilt array always changes.
+    /// The default mode 2 keeps ``viewValue``: it is mode 2 once its layout is ready; its cold first request is not modeled.
+    public static func ruleOutput(_ mode: ComparisonMode) -> ValuePolicy {
+        mode == .equatableUnlessPOD ? .viewValue : .comparison(mode)
+    }
+}
+
 /// Compares the bytes of two values of the same type, eight at a time.
 ///
 /// Padding bytes (and the unused words of an existential) are not guaranteed to be equal for equal values, so this

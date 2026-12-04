@@ -943,7 +943,7 @@ extension Graph {
         pruneEdges(of: node)
         if s.table.state[n] & NodeState.hasValue == 0 {
             // Native allocates the room for the value of a rule in the page when it first runs.
-            let (size, alignment) = s.table.box(at: node).layoutOfValue
+            let (size, alignment) = s.table.box(at: node).layoutOfValue(in: &s.nativeLayouts)
             _ = s.subgraphs.allocateInZone(of: owner, size: size, alignment: alignment)
         }
         s.table.state[n] = (s.table.state[n] & ~(NodeState.dirty | NodeState.evaluating | NodeState.pending | NodeState.selfModified))
@@ -1128,6 +1128,7 @@ extension Graph {
         // `consumerNode` (outside a rule `evaluatingNode` is `noNode`), and `positionInOutputs` is where it sits in
         // the source's output list. [O] verified against get-input-value-dup-prune; [?] mid-list insertion has no
         // native probe of its own.
+        reserveNativeEdgeRoom(from: source, to: consumerNode)
         table.outputs[Int(source)].append(consumerNode)
         let position = UInt32(table.outputs[Int(source)].count - 1)
         let edge = InputEdge(source: source, seenVersion: version, keepForNextPrune: keepForNextPrune,
@@ -1137,6 +1138,24 @@ extension Graph {
             table.state[consumer] |= NodeState.hasCrossContextInput
         }
         return low
+    }
+
+    /// The room a new edge takes in the pages of the graph, which moves the native identifier of the nodes made after it. Native
+    /// `AG::Graph::add_input` (15.8.3 `0x1b1a560d0`) grows the reader's input vector in the reader's subgraph (`vector<InputEdge>::reserve_slow`,
+    /// 5 bytes an edge, no alignment) and then `add_input_dependencies` grows the source's output vector in the source's subgraph
+    /// (`vector<OutputEdge>::reserve_slow`, 4 bytes an edge, aligned to 4); a vector holds 2 edges first and doubles when full, and never
+    /// shrinks [O]. An indirect node has no vector of its own: native records the edge on the node it resolves to, which the edges of this
+    /// engine name only through the indirect node, so that side is not counted [?].
+    func reserveNativeEdgeRoom(from source: UInt32, to consumer: UInt32) {
+        let c = Int(consumer), s = Int(source)
+        if table.state[c] & NodeState.indirect == 0, Int32(table.inputs[c].count) == table.edgeBlocks[c].input.size / 5 {
+            let capacity = max(2, table.edgeBlocks[c].input.size / 5 * 2)
+            subgraphs.reallocEdgeBlock(of: table.owner(at: consumer), block: &table.edgeBlocks[c].input, newSize: capacity * 5, align: 1)
+        }
+        if table.state[s] & NodeState.indirect == 0, Int32(table.outputs[s].count) == table.edgeBlocks[s].output.size / 4 {
+            let capacity = max(2, table.edgeBlocks[s].output.size / 4 * 2)
+            subgraphs.reallocEdgeBlock(of: table.owner(at: source), block: &table.edgeBlocks[s].output, newSize: capacity * 4, align: 4)
+        }
     }
 
     /// Removes the edges that the rule did not read in its last run (mark-and-sweep preserving ascending `source` order).

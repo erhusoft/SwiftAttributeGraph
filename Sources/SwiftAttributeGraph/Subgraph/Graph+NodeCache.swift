@@ -244,11 +244,13 @@ extension Graph {
         }
         guard let create else { return nil }
 
-        // A new key takes over the oldest parked entry of the same type that a pass aged to 2 or more. Native reuses its
-        // node; here it is freed and a fresh one made, so the old key is gone either way.
+        // A new key takes over the oldest parked entry of the same type that a pass aged to 2 or more, and its node: the inputs
+        // go, and the body `create` makes is put in it (`Graph.reuseCachedNode`), as native `Subgraph::cache_fetch` does.
         if let recycled = nodeCaches[ownerSubgraph.id.index]?.takeOldestRecyclable(typeID: typeKey) {
-            freeCachedNode(recycled)
+            removeAllInputs(of: recycled)
+            storage.recyclingNode = recycled
         }
+        defer { storage.recyclingNode = Graph.noNode }
 
         // The first entry of the cache of a subgraph takes 320 bytes of its page for the structure of the cache (`ver42`, G.1); the nodes of the keys take theirs.
         if nodeCaches[ownerSubgraph.id.index] == nil {
@@ -282,6 +284,16 @@ extension Graph {
             guard let expired = nodeCaches[sgIndex]?.collect(maxAge: maxAge), !expired.isEmpty else { continue }
             for node in expired { freeCachedNode(node) }
         }
+    }
+
+    /// Removes every input edge of `node` (`AG::Graph::remove_all_inputs`); its input vector keeps its room.
+    func removeAllInputs(of node: UInt32) {
+        let n = Int(node)
+        for edge in table.inputs[n] {
+            removeOutput(node, from: edge.source, at: edge.positionInOutputs)
+        }
+        table.inputs[n].removeAll(keepingCapacity: true)
+        if !stickyChangedEdges.isEmpty { stickyChangedEdges.removeValue(forKey: node) }
     }
 
     /// Frees a cached node, disconnecting its input edges from the sources' output lists first.

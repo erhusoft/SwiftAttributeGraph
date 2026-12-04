@@ -1,13 +1,14 @@
 /// Resolves a ``ValuePolicy`` policy into a function for one value type. Called once per attribute, when it is created;
 /// writing a value only calls the function that came out of here.
 enum ValueComparator {
-    /// The comparators already resolved by one graph, one per (value type, policy), each in the ``NodeType`` that the
-    /// nodes of that type and policy share. Resolving a type walks its layout,
+    /// The comparators already resolved by one graph, one per (value type, policy, cold mode), each in the ``NodeType`` that
+    /// the nodes of that type and policy share. Resolving a type walks its layout,
     /// which costs far more than creating an attribute, so a graph does it once per type.
     struct Cache {
         private struct Key: Hashable {
             let type: ObjectIdentifier
             let policy: ValuePolicy
+            let coldMode: ComparisonMode?
         }
         private var types: [Key: AnyObject] = [:]
         /// The last descriptor handed out and its key. Graphs create long runs of attributes of one type, and hashing
@@ -15,9 +16,12 @@ enum ValueComparator {
         private var lastKey: Key?
         private var lastType: AnyObject?
 
-        /// The node descriptor of `Value` under `policy`, created on first use.
-        mutating func nodeType<Value>(_ policy: ValuePolicy, for type: Value.Type) -> NodeType<Value> {
-            let key = Key(type: ObjectIdentifier(Value.self), policy: policy)
+        /// The node descriptor of `Value` under `policy`, created on first use. Its first comparison asks the layout cache for the
+        /// entry of `coldMode` (``ValueComparator/fetchLayoutOnFirstWrite(of:mode:then:)``); the policy `.comparison(.equatableAlways)`
+        /// asks for mode 3 without being told. A native rule output in mode 2 passes it (``Graph/ruleOutputType(_:for:)``); the
+        /// engine's own policies have no native counterpart and stay warm.
+        mutating func nodeType<Value>(_ policy: ValuePolicy, coldMode: ComparisonMode? = nil, for type: Value.Type) -> NodeType<Value> {
+            let key = Key(type: ObjectIdentifier(Value.self), policy: policy, coldMode: coldMode)
             if key == lastKey, let last = lastType { return unsafeDowncast(last, to: NodeType<Value>.self) }
             let found: AnyObject
             if let existing = types[key] {
@@ -25,7 +29,9 @@ enum ValueComparator {
             } else {
                 let isEqual = ValueComparator.make(policy, for: Value.self)
                 let type = NodeType(isEqual: isEqual)
-                if policy == .comparison(.equatableAlways) { ValueComparator.fetchLayoutOnFirstWrite(of: type, then: isEqual) }
+                if let mode = coldMode ?? (policy == .comparison(.equatableAlways) ? .equatableAlways : nil) {
+                    ValueComparator.fetchLayoutOnFirstWrite(of: type, mode: mode, then: isEqual)
+                }
                 found = type
                 types[key] = found
             }
@@ -58,20 +64,22 @@ enum ValueComparator {
         }
     }
 
-    /// Mode 3 as native `value_set_internal` (`0x1b1a54bb4`) applies it to a stored value: the comparison needs the type's layout
-    /// descriptor, and the first request of a type in the process misses. `TypeDescriptorCache::fetch` (`0x1b1a62c90`) then records
+    /// Modes 2 and 3 as native `value_set_internal` (`0x1b1a54bb4`) and `_AGGraphSetOutputValue` (`0x1b1a6e26c`) apply them to a
+    /// stored value: the comparison needs the type's layout descriptor in `mode`, and the first request of the entry (type, mode) in the
+    /// process misses. `TypeDescriptorCache::fetch` (`0x1b1a62c90`) then records
     /// the type as pending, queues its construction on a background queue (`drain_queue`, `0x1b1a64164`) and returns no descriptor,
     /// so `LayoutDescriptor::compare` (`0x1b1a60dfc`) compares the bytes; once the descriptor is published, mode 3 uses `==`.
     /// Native publishes it whenever the background queue runs; the engine publishes it right after the miss, the earliest native can,
-    /// so only the write that misses compares bytes (``ComparisonLayoutCache``; `ColdLayoutWriteTests`).
+    /// so only the write that misses compares bytes (``ComparisonLayoutCache``; `ColdLayoutWriteTests`, `ModeTwoColdLayoutTests`).
     ///
     /// The node type's first comparison asks the cache and then puts `isEqual` in its place, as native keeps the descriptor in the
     /// attribute type (`+0x30`) and does not ask again: later writes call `isEqual` directly, with no check. A comparison that
     /// stayed in place to test a flag cost about 7 ns on every write in Release (34 → 41 ns for an equal `Double`) [O].
-    static func fetchLayoutOnFirstWrite<Value>(of type: NodeType<Value>, then isEqual: @escaping (Value, Value) -> Bool) {
+    static func fetchLayoutOnFirstWrite<Value>(of type: NodeType<Value>, mode: ComparisonMode,
+                                               then isEqual: @escaping (Value, Value) -> Bool) {
         type.isEqual = { [unowned type] left, right in
             type.isEqual = isEqual
-            if ComparisonLayoutCache.shared.fetch(Value.self, synchronously: false) { return isEqual(left, right) }
+            if ComparisonLayoutCache.shared.fetch(Value.self, mode: mode, synchronously: false) { return isEqual(left, right) }
             return bitwiseEqual(left, right)
         }
     }

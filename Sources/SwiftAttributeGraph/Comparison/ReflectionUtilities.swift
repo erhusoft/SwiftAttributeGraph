@@ -178,9 +178,16 @@ public func withUnsafeMutablePointerToEnumCase<A>(
 /// native lists `payload@0:Int` for `enum { case payload(Int); case empty }`, oracle scenario `ver11d3`). Returns `false` when
 /// `body` stopped it or a payload type could not be resolved.
 func forEachEnumPayloadCase(of type: Any.Type, do body: (UnsafePointer<CChar>, Int, Any.Type) -> Bool) -> Bool {
+    forEachEnumPayloadRecord(of: type) { name, index, payload, _ in body(name, index, payload) }
+}
+
+/// ``forEachEnumPayloadCase(of:do:)`` that also tells whether the case is `indirect` (its payload is kept in a box and the enum holds a
+/// pointer). Returns `false` as well when the enum has no field descriptor (reflection metadata stripped).
+func forEachEnumPayloadRecord(of type: Any.Type, do body: (UnsafePointer<CChar>, Int, Any.Type, Bool) -> Bool) -> Bool {
     let meta = unsafeBitCast(type, to: UnsafeRawPointer.self)
     let descriptor = meta.advanced(by: 8).assumingMemoryBound(to: UnsafeRawPointer.self).pointee
     let fieldsOffset = descriptor.advanced(by: 16).assumingMemoryBound(to: Int32.self).pointee
+    guard fieldsOffset != 0 else { return false }
     let fields = descriptor.advanced(by: 16 + Int(fieldsOffset))
     let count = Int(fields.advanced(by: 12).assumingMemoryBound(to: UInt32.self).pointee)
     let genericArguments = meta.advanced(by: 16).assumingMemoryBound(to: UnsafeRawPointer?.self)
@@ -201,7 +208,8 @@ func forEachEnumPayloadCase(of type: Any.Type, do body: (UnsafePointer<CChar>, I
             if byte >= 0x01 && byte <= 0x17 { length += 4 } else if byte >= 0x18 && byte <= 0x1F { length += 8 }
         }
         guard let payload = payloadTypeByMangledName(mangled, UInt(length), descriptor: descriptor, genericArguments: UnsafeRawPointer(genericArguments)) else { return false }
-        if !body(namePointer, payloadIndex, payload) { return false }
+        let isIndirect = record.assumingMemoryBound(to: UInt32.self).pointee & 0x1 != 0
+        if !body(namePointer, payloadIndex, payload, isIndirect) { return false }
         payloadIndex += 1
     }
     return true
@@ -211,12 +219,14 @@ func forEachEnumPayloadCase(of type: Any.Type, do body: (UnsafePointer<CChar>, I
 /// The size and alignment native uses to place a body in the page of a node. A type that is not bitwise takable (one with a `weak` reference, for
 /// instance) or that is larger than 128 bytes is kept apart and the node holds a pointer of 8 bytes (decompiled `Graph::add_attribute`; oracle
 /// `ver25`: bodies from 136 bytes up give the capacity of a node with a pointer).
-func nativeBodyLayout<T>(of type: T.Type) -> (size: Int, alignment: Int) {
-    let size = MemoryLayout<T>.size
+func nativeBodyLayout(of type: Any.Type) -> (size: Int, alignment: Int) {
     let metadata = unsafeBitCast(type, to: UnsafePointer<UnsafePointer<ValueWitnessTableFlags>>.self)
     let nonBitwiseTakable = metadata[-1].pointee.flags & 0x100000 != 0
-    if nonBitwiseTakable || size > 128 { return (8, 8) }
-    return (size, MemoryLayout<T>.alignment)
+    if nonBitwiseTakable { return (8, 8) }
+    // The size and alignment of the type as compiled against native AttributeGraph, where the attribute types are smaller.
+    let shape = NativeLayout.shape(of: type)
+    if shape.size > 128 { return (8, 8) }
+    return (shape.size, shape.alignment)
 }
 
 /// The value witness table up to its flags, as `ValueWitnessTable` in `withUnsafePointerToEnumCase` lays it out.

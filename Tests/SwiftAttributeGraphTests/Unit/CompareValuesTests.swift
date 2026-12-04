@@ -3,8 +3,13 @@ import Testing
 
 /// `compareValues(_:_:mode:)` and `compareValues(_:_:options:)` (native `compareValues`, Swift interface). Checked against the
 /// warm matrix measured on macOS 15.8. The earlier "difference" for a struct holding a `String` with a partial `==` was the
-/// cold first call; warm, Apple gives true, like this engine. The copy-on-write bit (0x100) decides POD equality in mode 3.
+/// cold first call; warm, Apple gives true, like this engine. In modes 2 and 3 the first call for a type in the process compares
+/// bytes, whatever the copy-on-write bit (native always adds it), so the warm cases warm their types first
+/// (`CompareValuesLayoutTests`, `ModeTwoColdLayoutTests`).
 @Suite struct CompareValuesTests {
+    /// Builds the layout of `V` in `mode` at once (`fetchLayoutsSynchronously`), as native's after its background queue ran.
+    private func warm<V>(_ value: V, mode: UInt32 = 3) { _ = compareValues(value, value, options: ComparisonOptions(rawValue: 0x300 | mode)) }
+
     private struct PODPartialEq: Equatable {
         var a: Int64; var b: Int64
         static func == (l: PODPartialEq, r: PODPartialEq) -> Bool { l.a == r.a }
@@ -43,27 +48,39 @@ import Testing
     }
 
     @Test func equatableUnlessPODUsesBytesForPODAndEqualityForStrings() {
+        warm(PODPartialEq(a: 1, b: 2), mode: 2)
+        warm(StringSynth(s: ""), mode: 2)
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), mode: .equatableUnlessPOD) == false)
         #expect(compareValues(StringSynth(s: String(repeating: "b", count: 40)), StringSynth(s: String(repeating: "b", count: 40)), mode: .equatableUnlessPOD) == true)
     }
 
     @Test func equatableAlwaysUsesEqualityForPODAndSynthesizedStrings() {
+        warm(PODPartialEq(a: 1, b: 2))
+        warm(StringSynth(s: ""))
+        warm(ClassEq(0))
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), mode: .equatableAlways) == true)
         #expect(compareValues(StringSynth(s: String(repeating: "b", count: 40)), StringSynth(s: String(repeating: "b", count: 40)), mode: .equatableAlways) == true)
         #expect(compareValues(ClassEq(1), ClassEq(2), mode: .equatableAlways) == true)
     }
 
     @Test func defaultModeIsEquatableAlways() {
+        warm(PODPartialEq(a: 1, b: 2))
         #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3)) == true)
     }
 
-    @Test func copyOnWriteBitDecidesPODEqualityInModeThree() {
-        // Measured on macOS 15.8 (copy-on-write probe, warm): 0x003 compares a POD with a partial == by bytes (false);
-        // 0x103 by == (true) once the layout descriptor is ready (0x303 fetches synchronously). Mode 2 does not change with the bit.
-        #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x003)) == false)
-        #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x303)) == true)
-        #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x103)) == true)
-        #expect(compareValues(PODPartialEq(a: 1, b: 2), PODPartialEq(a: 1, b: 3), options: ComparisonOptions(rawValue: 0x002)) == false)
+    private struct CopyOnWriteProbe: Equatable {
+        var a: Int64; var b: Int64
+        static func == (l: Self, r: Self) -> Bool { l.a == r.a }
+    }
+    @Test func theCopyOnWriteBitDoesNotChangeModeThree() {
+        // Measured on macOS 15.8.3 (`LayoutCacheKey-2026-12-03/probe-existing`, Debug and Release, 5 of 5 fresh processes): 0x003
+        // compares bytes (false) only on the first call of the type, while its layout is cold, and with == (true) afterwards; after a
+        // 0x103 call it is true at once. The earlier reading (0x003 bytes, 0x103 ==) was that first call. Mode 2 stays bytes for a POD.
+        let x = CopyOnWriteProbe(a: 1, b: 2), y = CopyOnWriteProbe(a: 1, b: 3)
+        #expect(compareValues(x, y, options: ComparisonOptions(rawValue: 0x003)) == false)
+        #expect(compareValues(x, y, options: ComparisonOptions(rawValue: 0x003)) == true)
+        #expect(compareValues(x, y, options: ComparisonOptions(rawValue: 0x103)) == true)
+        #expect(compareValues(x, y, options: ComparisonOptions(rawValue: 0x002)) == false)
     }
 
     @Test func optionsSelectTheMode() {

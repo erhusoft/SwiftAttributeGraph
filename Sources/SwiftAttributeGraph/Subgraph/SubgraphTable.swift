@@ -233,6 +233,36 @@ struct SubgraphTable {
         return (UInt32(zonePages[i] - 1), pageTable.currentPage(of: i) &* 512 &+ UInt32(start))
     }
 
+    /// Makes room for an edge vector of `newSize` bytes in the pages of subgraph `index`, as native `zone::realloc_bytes` (15.8.3
+    /// `0x1b1a49f1c`) does for `vector<InputEdge>` and `vector<OutputEdge>`: the vector grows in place when it ends where its page is in use
+    /// and the page has room; otherwise it takes a free block of its new size or the end of the page (`alloc_bytes_recycle`), and its old
+    /// block goes to the free list. Only the room is modeled: the edges themselves stay in the node table.
+    mutating func reallocEdgeBlock(of index: UInt32, block: inout EdgeBlock, newSize: Int32, align: Int32) {
+        let i = Int(index)
+        if block.size > 0, zonePages[i] > 0, block.page == zonePages[i] - 1, block.start + block.size == zoneOffset[i],
+           block.start + newSize <= 512 {
+            zoneOffset[i] = block.start + newSize
+            block.size = newSize
+            return
+        }
+        let page: Int32, start: Int32
+        if let taken = pageTable.takeRemnant(of: i, bytes: newSize, align: align) {
+            (page, start) = taken
+        } else {
+            var at = (zoneOffset[i] + align - 1) & ~(align - 1)
+            if zonePages[i] == 0 || at + newSize > 512 {
+                if zonePages[i] > 0 { pageTable.leave(subgraph: i, local: zonePages[i] - 1, offset: zoneOffset[i]) }
+                zonePages[i] += 1
+                pageTable.take(for: i)
+                at = (24 + align - 1) & ~(align - 1)
+            }
+            zoneOffset[i] = at + newSize
+            (page, start) = (zonePages[i] - 1, at)
+        }
+        if block.size > 0 { pageTable.giveBlock(of: i, local: block.page, start: block.start, size: block.size) }
+        block = EdgeBlock(page: page, start: start, size: newSize)
+    }
+
     /// Adds `flags` to the summary of `sgIndex` and of every ancestor.
     mutating func addFlagSummary(_ flags: UInt8, on sgIndex: UInt32) {
         guard flags != 0 else { return }
