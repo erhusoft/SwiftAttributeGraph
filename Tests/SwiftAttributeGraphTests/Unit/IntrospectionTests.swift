@@ -234,7 +234,7 @@ import Testing
 
         // Offset attribute: starting from offset, inputs through offset, and outputs through offset.
         let p = graph.makeInput(Pair(first: 7, second: 9))
-        let off = p.unsafeOffset(at: 0, as: Int.self)
+        let off = graph.withCurrent(graph.rootSubgraph) { p.unsafeOffset(at: 0, as: Int.self) }
         let r = graph.makeRule { off.value + 3 }
         _ = graph.value(of: r)
 

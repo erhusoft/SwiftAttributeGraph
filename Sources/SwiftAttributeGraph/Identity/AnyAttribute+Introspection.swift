@@ -56,7 +56,8 @@ extension AnyAttribute {
 extension Attribute {
     /// An attribute holding the `Member` that sits `offset` bytes into this attribute's value (`Attribute.unsafeOffset(at:as:)` in
     /// native AttributeGraph; `_AGGraphCreateOffsetAttribute2` `0x1b1a6d158`). Created as an offset indirect attribute
-    /// with `(offset, MemoryLayout<Member>.size)` range semantics.
+    /// with `(offset, MemoryLayout<Member>.size)` range semantics, in the current subgraph. Stops the program when no subgraph is current, except
+    /// for offset 0 of an offset of the same size, which is that offset (`create_offset_attribute` `0x1b1a6d07c`; COVERAGE #22).
     public func unsafeOffset<Member>(at offset: Int, as _: Member.Type) -> Attribute<Member> {
         guard let graph = GraphRegistry.graph(forTag: id.graphTag) else {
             preconditionFailure("unsafeOffset(at:as:) called after the graph was released")

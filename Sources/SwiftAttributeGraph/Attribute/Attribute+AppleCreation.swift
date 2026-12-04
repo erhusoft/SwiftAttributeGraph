@@ -37,8 +37,8 @@ extension Attribute {
     }
 
     /// An attribute computed by `rule`, made in the current subgraph (`Attribute.init(_:)` for a ``Rule`` in native AttributeGraph).
-    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``), cold on the type's first comparison
-    /// in modes 2 and 3 (``Graph/ruleOutputType(_:for:)``).
+    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``); in every mode the
+    /// first comparison of the type in the process is cold and compares bytes (``Graph/ruleOutputType(_:for:)``).
     public init<R: Rule>(_ rule: R) where Value == R.Value {
         let graph = Attribute.graphOfTheCurrentSubgraph(creating: R.self)
         graph.assertOwnThread()
@@ -46,8 +46,8 @@ extension Attribute {
     }
 
     /// An attribute computed by a stateful rule, made in the current subgraph (`Attribute.init(_:)` for a ``StatefulRule`` in native AttributeGraph).
-    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``), cold on the type's first comparison
-    /// in modes 2 and 3 (``Graph/ruleOutputType(_:for:)``).
+    /// Its output is compared in the rule's `comparisonMode` (``ValuePolicy/ruleOutput(_:)``); in every mode the
+    /// first comparison of the type in the process is cold and compares bytes (``Graph/ruleOutputType(_:for:)``).
     public init<R: StatefulRule>(_ rule: R) where Value == R.Value {
         let graph = Attribute.graphOfTheCurrentSubgraph(creating: R.self)
         graph.assertOwnThread()

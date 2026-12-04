@@ -271,10 +271,14 @@ import Testing
         #expect(graph.nodeCount == base)
     }
 
+    /// A `StatefulRule` stops on a write to an input another rule read, and writes one that nothing reads (`uStatefulReader`,
+    /// `uStatefulNoReader` in `tools/GraphContinuationProbe/Results/WriteParity-2026-12-03`; `WriteDuringUpdateTests`).
     @Test func aStatefulRuleCannotWriteTheGraph() async {
         await #expect(processExitsWith: .failure) {
             let graph = Graph()
             let input = graph.makeInput(0)
+            let reader = graph.makeRule { input.value }
+            _ = graph.value(of: reader)
             let rule = graph.makeStatefulRule { (c: inout RuleContext<Int>) in graph.setValue(1, for: input); c.value = 0 }
             _ = graph.value(of: rule)
         }

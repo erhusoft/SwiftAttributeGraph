@@ -29,7 +29,50 @@
     @exclusivity(unchecked) @usableFromInline var runClosureRule: ((NodeBox) -> Bool)?
     #endif
 
-    init(isEqual: @escaping (Value, Value) -> Bool) {
+    /// The comparison mode of the attribute type in native AttributeGraph (its `flags & 3`), which the edge of a reader of an offset of
+    /// the value compares in (``rangeEqual(_:_:offset:size:)``); `nil` for the engine's own policies, which compare such edges by bytes.
+    let nativeMode: ComparisonMode?
+
+    /// The policy the type was resolved from.
+    let policy: ValuePolicy
+
+    /// Set by the write that missed the layout of `Value` in the cache (``ValueComparator/fetchLayoutOnFirstWrite(of:mode:then:)``)
+    /// until the next comparison: native publishes the layout from a background queue, so the edges compared in that same write find
+    /// none yet and compare bytes (`mixedCold`, `ruleSource`).
+    var layoutPending = false
+
+    /// The layout the edges compare with once it was found ready, as native keeps it in the attribute type (`+0x30`).
+    private var edgeLayout: ComparisonLayout.Layout?
+    private var edgeLayoutFound = false
+
+    init(isEqual: @escaping (Value, Value) -> Bool, policy: ValuePolicy) {
         self.isEqual = isEqual
+        self.policy = policy
+        nativeMode = if case let .comparison(mode) = policy { mode } else { nil }
+    }
+
+    /// Whether the bytes `[offset, offset + size)` of two values count as equal for the edge of a reader of an offset attribute, as native
+    /// `compare_edge_values` (15.7.9 C `0x18a8857a4`) judges it when the value of the source changes: a range of size 0 is equal; the
+    /// whole value from 0 counts as changed; otherwise ``ComparisonLayout/equalPartially(_:_:_:offset:size:mode:)`` with the layout of
+    /// `Value` in the attribute type's mode, fetched without waiting (options `mode | 0x100`), and the bytes while there is none.
+    func rangeEqual(_ old: Value, _ new: Value, offset: Int, size: Int) -> Bool {
+        if size == 0 { return true }
+        let full = MemoryLayout<Value>.size
+        if (offset == 0 && size == full) || offset + size > full { return false }
+        var layout: ComparisonLayout.Layout? = nil
+        if let mode = nativeMode?.rawValue {
+            if !edgeLayoutFound && !layoutPending,
+               case let .ready(found) = ComparisonLayout.fetch(Value.self, lowByte: mode, synchronously: false) {
+                edgeLayout = found
+                edgeLayoutFound = true
+            }
+            if edgeLayoutFound { layout = edgeLayout }
+        }
+        return withUnsafePointer(to: old) { l in
+            withUnsafePointer(to: new) { r in
+                ComparisonLayout.equalPartially(layout, UnsafeRawPointer(l), UnsafeRawPointer(r), offset: offset, size: size,
+                                                mode: nativeMode?.rawValue ?? 0)
+            }
+        }
     }
 }

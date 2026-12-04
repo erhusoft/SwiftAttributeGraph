@@ -97,6 +97,10 @@ public final class Graph {
         @inline(__always) _read { yield storage.offsetFieldReaders }
         @inline(__always) _modify { yield &storage.offsetFieldReaders }
     }
+    var offsetMemberComparators: [UInt32: (Any, Any) -> Bool] {
+        @inline(__always) _read { yield storage.offsetMemberComparators }
+        @inline(__always) _modify { yield &storage.offsetMemberComparators }
+    }
     var indirectsWithOffsetInChain: Set<UInt32> {
         @inline(__always) _read { yield storage.indirectsWithOffsetInChain }
         @inline(__always) _modify { yield &storage.indirectsWithOffsetInChain }
@@ -604,10 +608,11 @@ public final class Graph {
     }
 
     /// What the outputs of a native rule (`Attribute(_:)`) in `mode` share. Native compares each new output with options
-    /// `0x80000100 | mode` (`_AGGraphSetOutputValue`, `0x1b1a6e26c`), so in modes 2 and 3 the first comparison of the type in the
-    /// process asks for the layout and compares bytes (`Results/LayoutCacheKey-2026-12-03`, `out2/` and `out4/`).
+    /// `0x80000100 | mode` (`_AGGraphSetOutputValue`, `0x1b1a6e26c`), so in every mode the first comparison of the type in the
+    /// process asks for the layout and compares bytes (`Results/LayoutCacheKey-2026-12-03`, `out2/` and `out4/`; mode 1:
+    /// `Results/FieldLayout-2026-12-03`, `g-S30-r1`).
     func ruleOutputType<Value>(_ mode: ComparisonMode, for type: Value.Type) -> NodeType<Value> {
-        comparators.nodeType(.ruleOutput(mode), coldMode: mode == .equatableUnlessPOD ? mode : nil, for: Value.self)
+        comparators.nodeType(.ruleOutput(mode), coldMode: mode, for: Value.self)
     }
 
     /// The non-generic end of ``makeInput(_:comparison:)``.
@@ -961,11 +966,17 @@ extension Attribute {
     ///
     /// Reading inside a rule records a dependency. Outside a rule the graph is the attribute's own and the read records
     /// nothing (measured on macOS 15.8, oracle scenarios `hueco-b2` to `hueco-b6` and `hueco-b11`).
+    ///
+    /// Setting it is ``setValue(_:)`` without its result, as in native AttributeGraph, whose setter calls the same
+    /// `AGGraphSetValue` and drops the `Bool` (15.8.3, `0x1b1a75640`): the same writes go through and the same ones stop.
     @inlinable
     public var value: Value {
-        guard let graph = ThreadLocalGraph.current() else { return valueOutsideRule() }
-        guard let box = graph.beginRuleRead(id) else { return graph.read(self) }
-        return graph.finishRead(box, as: Value.self)
+        get {
+            guard let graph = ThreadLocalGraph.current() else { return valueOutsideRule() }
+            guard let box = graph.beginRuleRead(id) else { return graph.read(self) }
+            return graph.finishRead(box, as: Value.self)
+        }
+        nonmutating set { setValue(newValue) }
     }
 }
 

@@ -16,22 +16,17 @@
 /// `PrefetchCompareValuesTests`).
 public func __AGPrefetchCompareValues(_ type: Metadata, _ options: ComparisonOptions, _ priority: UInt32) -> UnsafePointer<UInt8>? {
     let lowByte = UInt8(truncatingIfNeeded: options.rawValue)
-    guard ComparisonLayoutCache.shared.fetch(type.type, lowByte: lowByte, synchronously: options.contains(.fetchLayoutsSynchronously)) else {
-        return nil
-    }
-    return PrefetchedLayout.descriptor(of: type.type, mode: options.mode ?? .equatableAlways)
+    let synchronously = options.contains(.fetchLayoutsSynchronously)
+    guard case let .ready(layout) = ComparisonLayout.fetch(type.type, lowByte: lowByte, synchronously: synchronously) else { return nil }
+    return PrefetchedLayout.descriptor(of: layout)
 }
 
-/// What native's ready layout descriptor is for a type and a mode, as far as it can be seen from outside: null, `1` (compare the bytes)
-/// or a layout program. Measured with `AGPrefetchCompareValues` and options `0x300 | mode` on macOS 15.8.3 (`out9/`, `out10/`):
-/// - a type of size 0 has none (an empty struct);
-/// - a class has none in modes 0 and 1, and in modes 2 and 3 a layout if it is `Equatable` and none if it is not;
-/// - an `Optional` has a layout in every mode (measured for an optional class);
-/// - any other type is the bytes in modes 0 and 1, in mode 2 the bytes if it is POD and a layout if not, and a layout in mode 3, POD
-///   included (`Int`, `Double`, a POD struct without `==`, `String`, `[Int]`).
-///
-/// Not measured: enums other than `Optional`, an `Optional` of a non-class, tuples, functions, existentials and metatypes; they follow
-/// the last rule.
+/// What native's ready layout descriptor is, as far as it can be seen from outside: null when the type has no layout (a type of size 0,
+/// a class unless it is compared with its `==`), `1` when the layout is the bytes of the value, and otherwise a layout program
+/// (``ComparisonLayout``). Measured with `AGPrefetchCompareValues` and options `0x300 | mode` on macOS 15.8.3 (`out9/`, `out10/`): an
+/// empty struct has none; a class none in modes 0 and 1, and in modes 2 and 3 a program if it is `Equatable` and none if it is not; an
+/// optional class a program in every mode; `Int`, `Double` and a POD struct the bytes in modes 0 to 2 and a program in mode 3; `String`
+/// and `[Int]` the bytes in modes 0 and 1 and a program in modes 2 and 3.
 enum PrefetchedLayout {
     nonisolated(unsafe) static let bytes = UnsafePointer<UInt8>(bitPattern: 1)!
 
@@ -42,21 +37,11 @@ enum PrefetchedLayout {
         return UnsafePointer(storage)
     }()
 
-    static func descriptor(of type: Any.Type, mode: ComparisonMode) -> UnsafePointer<UInt8>? {
-        func size<T>(_: T.Type) -> Int { MemoryLayout<T>.size }
-        if _openExistential(type, do: size) == 0 { return nil }
-        switch TypeLayout.kind(of: type) {
-        case .reference:
-            guard mode == .equatableUnlessPOD || mode == .equatableAlways, type is any Equatable.Type else { return nil }
-            return program
-        case .optional:
-            return program
-        default:
-            switch mode {
-            case .bitwise, .indirect: return bytes
-            case .equatableUnlessPOD: return TypeLayout.isPOD(type) ? bytes : program
-            case .equatableAlways: return program
-            }
+    static func descriptor(of layout: ComparisonLayout.Layout?) -> UnsafePointer<UInt8>? {
+        switch layout {
+        case nil: return nil
+        case .bytes?: return bytes
+        case .program?: return program
         }
     }
 }

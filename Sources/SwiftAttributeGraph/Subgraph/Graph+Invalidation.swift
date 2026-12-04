@@ -194,6 +194,7 @@ extension Graph {
             offsetIndirects.removeValue(forKey: node)
             indirectRanges.removeValue(forKey: node)
             offsetFieldReaders.removeValue(forKey: node)
+            offsetMemberComparators.removeValue(forKey: node)
             indirectsWithOffsetInChain.remove(node)
             table.free(index: node)
         }

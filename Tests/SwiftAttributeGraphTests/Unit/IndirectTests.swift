@@ -440,8 +440,8 @@ import Testing
         var runs = 0
         let reader = graph.makeRule { () -> Int in
             runs += 1
-            let leftSub = p[keyPath: \.left]
-            let leftDyn = p.left
+            // A rule body has no current subgraph of its own: natively, projecting there needs one (COVERAGE #22, `semInRule`).
+            let (leftSub, leftDyn) = graph.withCurrent(graph.rootSubgraph) { (p[keyPath: \.left], p.left) }
             return leftSub.value + leftDyn.value
         }
 

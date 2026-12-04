@@ -76,8 +76,8 @@ extension Graph {
 
     /// Marks sticky the edges whose reader must run after `source` stored `newValue`, as native `mark_changed` (`0x1b1a4d4dc`) does: the
     /// walk crosses indirect nodes, and each reader edge is judged by the node it points to: a node with a range compares that range
-    /// (`compare_edge_values`, `0x1b1a65b44`), a typed comparator compares its projection, and an indirect in a chain with ranges that
-    /// has none counts as changed.
+    /// with the layout of the source's type (`compare_edge_values`, `0x1b1a65b44`; ``NodeType/rangeEqual(_:_:offset:size:)``), a typed
+    /// comparator compares its projection, and an indirect in a chain with ranges that has none counts as changed.
     func evaluateEdgeComparators(for source: UInt32, oldValue: Any, newValue: Any) {
         // With no comparator and no range node every step below finds nothing to compare: skip the walk.
         guard hasPartialEdgeComparison else { return }
@@ -96,7 +96,7 @@ extension Graph {
                 if stickyChangedEdges[dependent]?.contains(current) == true { continue }
                 let equal: Bool
                 if let range = rangeOf(current) {
-                    equal = compareOffsetRange(oldValue: oldValue, newValue: newValue, offset: range.offset, size: range.size)
+                    equal = offsetRangeEqual(source: source, through: current, oldValue: oldValue, newValue: newValue, range: range)
                 } else if let comparator = edgeComparators[dependent]?[current] {
                     equal = comparator(oldValue, newValue)
                 } else if indirectsWithOffsetInChain.contains(current) {
@@ -113,6 +113,15 @@ extension Graph {
         if !newlySticky.isEmpty {
             markDirty(roots: newlySticky)
         }
+    }
+
+    /// Whether the range of the node `through` (an offset or an indirect with a size) is equal in two values of `source`, the node written:
+    /// with the layout of the source's type in its native mode (``NodeType/rangeEqual(_:_:offset:size:)``), or, for an offset whose source
+    /// has a policy of the engine's own, the member compared with that policy (``Graph/registerMemberComparison(of:at:as:)``).
+    func offsetRangeEqual(source: UInt32, through node: UInt32, oldValue: Any, newValue: Any,
+                          range: (offset: Int, size: Int)) -> Bool {
+        if !offsetMemberComparators.isEmpty, let compare = offsetMemberComparators[node] { return compare(oldValue, newValue) }
+        return table.box(at: source).rangeEqual(oldValue, newValue, offset: range.offset, size: range.size)
     }
 
     /// Propagates an indirect source redirection (`setSource`): native `indirect_attribute_set` (`0x1b1a55ad8`) calls
@@ -182,24 +191,5 @@ extension Graph {
         if !newlySticky.isEmpty {
             markDirty(roots: newlySticky)
         }
-    }
-
-    private func compareOffsetRange(oldValue: Any, newValue: Any, offset: Int, size: Int) -> Bool {
-        if size == 0 { return true }
-        var oldBytes = [UInt8]()
-        var newBytes = [UInt8]()
-        var fullSize = 0
-        func extract<T>(_ v: T) -> [UInt8] {
-            fullSize = MemoryLayout<T>.size
-            return withUnsafeBytes(of: v) { raw in
-                guard let base = raw.baseAddress, offset + size <= raw.count else { return [] }
-                return Array(UnsafeBufferPointer(start: base.assumingMemoryBound(to: UInt8.self).advanced(by: offset), count: size))
-            }
-        }
-        oldBytes = _openExistential(oldValue, do: extract)
-        newBytes = _openExistential(newValue, do: extract)
-        if offset == 0 && size == fullSize { return false }
-        guard oldBytes.count == size && newBytes.count == size else { return false }
-        return oldBytes == newBytes
     }
 }

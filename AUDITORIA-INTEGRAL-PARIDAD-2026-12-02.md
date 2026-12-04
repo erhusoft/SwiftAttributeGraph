@@ -1043,6 +1043,227 @@ Esta sección conserva los resultados en orden de investigación; sus notas «si
   - modificados: `Comparison/ComparisonLayoutCache.swift` y `COVERAGE.md`.
   - Sin commit ni push.
 
+### Quinta fase: D, la comparación por la forma del tipo
+- **Causa:** el motor comparaba por bytes:
+  - los tipos no `Equatable` en los modos 1 a 3;
+  - en el modo 3, los campos POD de un tipo no `Equatable`.
+
+  El nativo construye un layout por la forma del tipo (`make_layout`, `visit_element`, `visit_case`, `visit_existential`, `compare_indirect` y `compare_existential_values`; C de 15.7.9 leído completo y confirmado en 15.8.3).
+- **Contrato nativo:**
+  - **Umbral de `==`:** un tipo `Equatable` usa su `==` a partir del modo 3 si es POD y del modo 2 si no lo es.
+  - **Struct y tupla:** cada campo se compara como su tipo en la raíz.
+    - Un *fetch* síncrono anidado construye el layout del campo y deja caliente su entrada.
+    - Un campo sin layout, `weak` o `unowned` se compara por bytes.
+  - **Enum:** etiqueta y luego carga.
+    - Carga `indirect` en modo 0: el puntero a la caja.
+    - En los demás modos: misma caja → igual; si no, el layout de la carga, pedido al comparar.
+  - **Existencial:**
+    - en modo 0, bytes; en modo 1, bytes si está ligado a clase;
+    - en otro caso, tipos dinámicos iguales, luego mismo valor proyectado → igual, y si no, el layout del tipo dinámico, pedido al comparar (en frío, los bytes del valor proyectado).
+  - **Clase:** no tiene layout salvo `==`.
+  - **Función, metatipo y resto:** bytes.
+- **Medido** (sonda `LP`, `Results/FieldLayout-2026-12-03`; 3 de 3 procesos; Debug = Release):
+  - **Matriz en caliente** (`0x300 | m`, 35 formas): el motor difería en 22 filas y coincidía en 13. Ejemplos:
+    - S1 `{[Int]}`: `ne ne eq eq`;
+    - S20 `{Double}` con 0/-0: `ne ne ne eq`;
+    - S30 `{Any=Big}` y E31 `indirect .a(Int)`: `ne eq eq eq`;
+    - campos `weak` y cierres: sin cambios.
+  - **19 secuencias en frío** en un proceso nuevo y con 100 ms entre pasos:
+    - construir un layout calienta sus campos (`c-S1`: `ne eq eq`);
+    - el tipo dinámico y la carga `indirect` tienen su propia ventana fría (`c-S14`, `c-E11`, `c-A`: `ne ne eq`);
+    - el modo 1 también tiene ventana fría (`c-S30m1`, y en una regla `g-S30-r1`: `c u u`);
+    - una regla o una entrada con un campo existencial: `c c u`.
+- **Pruebas primero:** `Parity/FieldLayoutComparisonTests.swift`, con 22 pruebas y tipos propios en cada prueba que depende de la caché.
+  - **Rojo** (`red-d/`): 40 incidencias en 18 pruebas, iguales en Debug y en Release. Pasaron las 4 guardas: cierres y metatipos, campos `weak`, arrays no `Equatable` y modo 0.
+- **Producción:**
+  - **`Comparison/ComparisonLayout.swift`** (nuevo):
+    - layout por (tipo, modo) con memo de proceso;
+    - construcción en postorden con pila explícita;
+    - comparación con un intérprete de pila explícita, porque un enum `indirect` anida sin límite;
+    - `fetch` construye también en el fallo, como la cola en segundo plano del nativo.
+  - **`ValueComparator.make(.comparison(m))`:**
+    - el modo 1 y los tipos que no llegan a `==` usan el layout;
+    - el modo 0 sigue con bytes, que es equivalente;
+    - el modo 2 POD sigue con el plan `view`.
+  - **`compareValues(options:)`:** pide la entrada y la ventana fría en los modos 0 a 3.
+  - **`Graph.ruleOutputType`:** la pide en todos los modos.
+  - **`ValuePolicy.ruleOutput(.equatableUnlessPOD)`:** pasa a ser `.comparison(.equatableUnlessPOD)`; antes era `.viewValue`.
+  - **`__AGPrefetchCompareValues`:** el descriptor (`nil`, `1` o programa) sale del layout.
+  - **Documentación:** `ComparisonMode`, `ValuePolicy`, `ValueComparator`, `CompareValues`, `ComparisonLayoutCache` y `Graph`.
+- **Verificación (árbol final, `green-d/`):**
+  - **Pruebas focalizadas de comparación:** 106/106 en Debug y en Release (15 suites).
+  - **Sonda `LP`** (`out3/`): 35 de 35 filas iguales y 19 de 19 secuencias iguales, en Debug y en Release.
+  - **Sonda `KP`** (copia sin override, `kp/`), 0 celdas distintas en todos los conjuntos:
+    - prefetch: 0 de 224;
+    - otros tipos: 0 de 90;
+    - general: 0 de 172;
+    - `nwr`: 0 de 86.
+  - **Matrices:** solo `ver33:5`, igual que la línea base.
+  - **Suites de `AttributeGraph`:** Debug 1129 y Release 1128, con las 5 incidencias conocidas. `Performance|Depth`: 52/52.
+  - **`SwiftUI`** (Debug, compilación limpia): 308/308.
+  - **`SwiftUICore`:** el mismo fallo previo (`step3DeferredRemoval…`) y la misma señal 5.
+  - **Fuzzer** (`fuzz-d/`): todas las fases sin diferencias salvo `VALUES`, con 21 a 35 semillas por campaña.
+    - Las 168 son solo de `ec` (C: 20 a 26).
+    - Las semillas nuevas respecto de C ya habían salido en campañas anteriores, y los valores del fuzzer son todos `Equatable`, por lo que D no los cambia. Es la variación temporal de #14.
+  - **`StressBenchmark`** (Release, `FieldLayout-2026-12-03/stress/`):
+    - Comparé `HEAD` (`e22d21b`) con el árbol con D en 5 ejecuciones alternadas; la única diferencia entre las fuentes es D.
+    - Todas cumplen y no hay diferencia atribuible a D: latencia media 0,192 frente a 0,192 ms, recálculo 9,01 frente a 9,00 ms.
+    - El benchmark solo usa `Int` y no pasa por las rutas nuevas.
+    - La única línea base anterior (`CurrentMaster-2026-12-01`, una ejecución) daba 5,4 ms de recálculo. `HEAD` sin D también da 9,0 ms, así que no es D; la causa no está medida.
+- **Hallazgo aparte:** el motor no expone el setter público `Attribute.value { set }`, que el nativo sí tiene. La sonda usa `setValue(_:)`.
+- **Pendiente:**
+  - **Fase siguiente:** override por descriptor (`AGOverrideComparisonForTypeDescriptor`, `Metadata.descriptor`), aplicado por campo y fijado al construir el layout.
+  - **Sin modelar:** la segunda tabla de `==`, las conformidades retroactivas, el límite de 7 enums anidados, el contexto de una función y `any Error`.
+- **Archivos además de los de A, B, C y prefetch:**
+  - nuevos: `Comparison/ComparisonLayout.swift` y `Tests/…/Parity/FieldLayoutComparisonTests.swift`;
+  - modificados: `CompareValues.swift`, `PrefetchCompareValues.swift`, `ValueComparator.swift`, `ValuePolicy.swift`, `ComparisonMode.swift`, `ComparisonLayoutCache.swift`, `Graph/Graph.swift` y `COVERAGE.md`.
+  - Sin commit ni push.
+
+### Revisión de D y del setter `Attribute.value` (sin cambios de código)
+- **D, revisión del diff:** las rutas concuerdan con las mediciones guardadas:
+  - escritura de entrada (modo 3);
+  - salida de regla (su modo, todos con ventana fría);
+  - `compareValues` (modos 0 a 3);
+  - `__AGPrefetchCompareValues`.
+- **D, hallazgos del código:**
+  - **Sin contraparte nativa:** las políticas propias del motor (`makeInput(…, .comparison(.equatableUnlessPOD))`, que usa SwiftUICore) también pasan por el layout. Por eso un existencial o una carga `indirect` anidados tienen ventana fría ahí.
+  - **Sin medir en el nativo:** `compareValues` en modo 2 compara ahora los bytes del relleno de un POD; antes los saltaba con el plan `view`.
+  - **DocC desactualizado, corregido:**
+    - `Attribute+AppleCreation.swift`, en los dos `init` de reglas;
+    - la cabecera de `RuleComparisonModeTests`.
+- **Setter `Attribute.value { nonmutating set }`** (`Results/AttributeValueSetter-2026-12-03`):
+  - **En el binario de 15.8.3:**
+    - existe `$s14AttributeGraph0A0V5valuexvs` (`0x1b1a75640`); también `wrappedValue.setter` (`0x1b1a75aec`);
+    - el setter y `setValue(_:)` (`0x1b1a75658`) acaban en el mismo cierre, que llama a `AGGraphSetValue`;
+    - el setter descarta el `Bool` y destruye el valor recibido.
+  - **Medido** (15 casos, 3 procesos, Debug = Release): en el nativo, el setter y `setValue` dan lo mismo en todo, paradas incluidas.
+  - **En el motor:**
+    - falta el setter: `Graph.swift` declara `Attribute.value` solo con `get`, e `Identity/Attribute.swift` declara `wrappedValue` solo con `get`;
+    - SwiftUICore y SwiftUI no lo usan; escriben con `graph.setValue(_:for:)`.
+- **Diferencias de escritura nuevas** (medidas también con `setValue`; COVERAGE #20 y #21; el setter es #19):
+  - **Escribir desde el cuerpo de una regla una entrada que nadie lee:**
+    - el nativo la acepta;
+    - el C de `value_set` (`0x18a8796f8`) y de su `.cold.1` (`0x18a8b3008`) solo para si el nodo tiene salidas o alguno de los bits `0xc0` del byte `+4`;
+    - el motor para siempre (`Graph+Update.swift:663`);
+    - el catálogo E7 lo daba por igual y se corrigió.
+  - **Escribir una regla sin entradas que ya se ejecutó:**
+    - el nativo conserva el valor escrito (50);
+    - el motor vuelve a ejecutarla (7), porque `endWrite` ensucia toda regla escrita (`Graph+Update.swift:683`);
+    - la causa nativa es una inferencia: falta leer el C de `value_set_internal`.
+  - **Offset creado fuera del subgrafo** (anotado en COVERAGE #22):
+    - en el motor, `setValue` devuelve `true` sin cambiar el valor de origen;
+    - en el nativo no es comparable: se cae al crear o leer ese offset;
+    - creado dentro del subgrafo, ambos paran al escribir.
+- Sin commit ni push.
+
+### Sexta fase: #19, #20 y #21 (escrituras)
+Son tres cambios separados, cada uno con su parche, en `tools/GraphContinuationProbe/Results/WriteParity-2026-12-03/patches`. Sin commit ni push.
+
+- **Nativo** (C de 15.7.9 leído primero, confirmado en el desensamblado de 15.8.3):
+  - `value_set` (`0x1b1a56d78`) para si el nodo tiene entradas y valor.
+  - Después, solo durante una actualización del mismo grafo, su `.cold.1` (`0x1b1a7e254`) para si el nodo tiene salidas o bits `0xc0` en el byte `+0`.
+  - `value_set_internal` (`0x1b1a54b5c`…) nunca toca los bits de sucio del nodo escrito.
+- **#20** (`beginWrite`):
+  - Ahora aplica esa condición en el mismo orden: primero la de valor inicial y luego la de actualización.
+  - El identificador no directo sigue parando antes, como en `AGGraphSetValue`.
+  - Rojo: 6 pruebas en Debug y Release.
+  - Tres pruebas antiguas suponían que cualquier escritura desde una regla para; se ajustaron al contrato medido.
+- **#21** (`endWrite`): ya no ensucia una regla que tenía valor; solo la que recibe su primer valor. Rojo: 6 pruebas en Debug y Release.
+- **#19:**
+  - `Attribute.value` y `Attribute.wrappedValue` tienen ahora `nonmutating set`; el setter es `setValue(_:)` sin su resultado.
+  - `setValue(_:)` conserva el `Bool`.
+  - Rojo: no compilaba («get-only property»).
+- **Medición (sonda `WP`, 41 casos, 3 procesos):**
+  - En el nativo, `setValue`, `value` y `wrappedValue` son iguales en todo.
+  - Motor y nativo coinciden en 117 de 123 combinaciones, en Debug y en Release.
+  - Las 6 restantes son un offset leído fuera de una regla: COVERAGE #22, abierto.
+  - En el motor el offset es un nodo con arista desde su origen; corregirlo cambia la representación de los offsets y no se mezcló aquí.
+- **Verificación:**
+  - Pruebas nuevas: `WriteDuringUpdateTests` (18, con 2 incidencias conocidas de #22), `RuleWriteTests` (13) y `AttributeSetterTests` (9).
+  - Suites sin paralelismo: Debug 1169 y Release 1168, sin fallos, con 7 incidencias conocidas; `Performance|Depth` 52/52.
+  - Matrices: solo `ver33:5`. LP: 35/35. SwiftUI: 308/308.
+  - SwiftUICore: el mismo fallo y la misma parada que la línea base.
+  - Fuzzer: solo diferencias `ec` en VALUES (#14).
+  - `StressBenchmark`: sin diferencia (latencia media 0,194 frente a 0,194 ms; recálculo 9,08 frente a 9,08 ms).
+  - Con la suite en paralelo, en Release fallan algunos límites de tiempo; el árbol anterior falla igual con la misma carga.
+- **Sin medir:**
+  - el camino lento (`setValueSlowly`) no vuelve a ensuciar una regla que recibe su primer valor; solo leído en el código;
+  - los bits `0xc0` solo se ejercitaron con la autoescritura;
+  - no se midió escribir desde un callback ni desde otro hilo;
+  - `IndirectAttribute.value` sigue siendo `set` mutante, frente al `nonmutating set` nativo.
+
+### Séptima fase: #22, cambio 1 (offsets y escritura)
+Detalle, sonda `OP` y parches en `tools/GraphContinuationProbe/Results/OffsetParity-2026-12-03`. Sin commit ni push.
+
+- **Nativo** (C de 15.7.9):
+  - `add_indirect_attribute` (`0x18a8784b4`) deja una arista de salida en el origen solo con el indicador *mutable*;
+  - lo pasa `create_indirect_attribute` (`IndirectAttribute`), y no lo pasan `_AGGraphCreateOffsetAttribute`, `…2` ni `…3`;
+  - así que un offset nunca es un lector de su origen.
+- **Qué crea cada forma en el nativo:** `[keyPath:]` y el miembro dinámico sobre una propiedad almacenada crean un offset (`kind=1`; también `\.a`, rutas anidadas, cadenas y `\.self`). Una propiedad calculada crea una regla. `unsafeOffset` crea un offset.
+- **Cambio 1** (`beginWrite`, `hasNativeOutputEdge`):
+  - un nodo offset del motor no cuenta como salida de su origen; cuentan sus propias salidas, con pila explícita;
+  - las aristas no cambian.
+  - Rojo: 3 pruebas en Debug y Release (`uoUnread`, `uoRead`, `uoChainRead`); verde después.
+- **Verificación:**
+  - `OffsetWriteTests` y `WriteDuringUpdateTests`: 24 pruebas, 3 incidencias conocidas;
+  - suites sin paralelismo: Debug 1175 y Release 1174, sin fallos, 8 incidencias conocidas (las 5 de siempre y las 3 de `[keyPath:]`);
+  - `Performance|Depth` 52/52; matrices solo `ver33:5`; SwiftUI 308/308;
+  - SwiftUICore: el mismo fallo y la misma parada que la línea base.
+- **Sigue abierto (#22):**
+  - el motor hace `[keyPath:]` con una regla `Focus`. Por eso escribir el origen de una proyección leída fuera de una regla para en el motor (`kpRead`, `kpNestedRead`, `kpChainRead`, `dynRead`);
+  - cada proyección suma un nodo (nativo: 0), y su `valueState` es el propio y no el del origen;
+  - crear un offset sin subgrafo actual para en el nativo y crea en el motor.
+- **Nuevo (#23):** la comparación de un campo no trivial en una arista offset no coincide (`semMixed`, `semMixedUO`). El nativo compara por layout (bytes en frío, luego `==` e identidad); el `unsafeOffset` del motor vuelve a ejecutar los lectores de `String` y de un `==` constante. Pasar `[keyPath:]` a offset arreglaría lo de #22 pero llevaría #23 a toda proyección, también a `GraphValue` de SwiftUICore.
+- **Inferencia, no hecho:** que la comparación nativa sale del layout del campo se deduce de los contadores; no se leyó el C de esa comparación.
+
+### Octava fase: #23 (comparación en una arista offset)
+Detalle, sonda `OC` y parches en `tools/GraphContinuationProbe/Results/OffsetCompare-2026-12-03`. Sin commit ni push.
+
+- **Nativo** (C de 15.7.9):
+  - `mark_changed` (`0x18a8845f8`) llama a `compare_edge_values` (`0x18a8857a4`) en cada arista que pasa por un identificador indirecto;
+  - esta compara el tramo del offset con `compare_partial` (`0x18a880e58`) y el layout del tipo del origen, en el modo de su tipo de atributo, cargado en segundo plano;
+  - un campo que el tramo corta se compara por bytes (`find_partial` `0x18a88665c` al principio, `Compare::operator()` `0x18a879c70` al final).
+- **Medición** (11 casos, 3 de 3 procesos, Debug = Release): con el layout caliente, `String`, `==` constante, enum, estructura anidada y cadena de offsets se comparan con el layout; en la escritura que falla en la caché, por bytes; en modos 0 y 1, por bytes. El motor comparaba siempre por bytes.
+- **Arreglo:**
+  - `ComparisonLayout.equalPartially` compara un tramo con el layout;
+  - `NodeType` guarda el modo nativo de la política (`nativeMode`) y la ventana de la escritura que falla (`layoutPending`);
+  - las dos pasadas de aristas (`evaluateEdgeComparators` y `markChangedEdges`) usan `rangeEqual` del nodo escrito.
+  - Rojo: 8 pruebas de 11 en Debug y Release (`OffsetEdgeComparisonTests`); verde después.
+- **Verificación:**
+  - sonda `OC` del motor igual al nativo en los 11 casos; `semMixedUO` igual;
+  - suites sin paralelismo: Debug 1186 y Release 1185, sin fallos, 8 incidencias conocidas; `Performance|Depth` 52/52;
+  - matrices solo `ver33:5`; LP 35/35;
+  - fuzzer: solo diferencias `ec` en VALUES (#14);
+  - `StressBenchmark`: sin diferencia (latencia media 0,193 frente a 0,191 ms; recálculo 9,05 frente a 8,97 ms).
+- **Límites:**
+  - las políticas propias del motor no tienen modo nativo y siguen comparando bytes;
+  - leído en C y no medido: la misma comparación para un `IndirectAttribute` con tamaño declarado y para la arista de un lector en ejecución;
+  - el nativo anida el layout de algunos campos; el del motor es plano. Solo cambiaría un tramo que empieza dentro de un campo anidado y termina fuera; no se midió.
+
+### Novena fase: #22, cambios 2 y 3 (`[keyPath:]` hace un offset; crear un offset pide subgrafo)
+Detalle, tabla de la sonda `OP` y parches en `tools/GraphContinuationProbe/Results/KeyPathOffset-2026-12-03`. Sin commit ni push.
+
+- **Nativo** (mediciones ya existentes de `OffsetParity-2026-12-03`, Debug = Release):
+  - `[keyPath:]` y la búsqueda dinámica sobre una propiedad almacenada hacen un offset (`kind=1`), también `\.a`, rutas anidadas, cadenas y `\.self`;
+  - una propiedad calculada hace una regla `Focus`;
+  - el offset no cuenta como nodo y muestra el `valueState` del origen.
+- **Arreglo:**
+  - `Attribute.subscript(keyPath:)` usa `unsafeOffset(at:as:)` cuando `MemoryLayout.offset(of:)` da un desplazamiento;
+  - si el origen tiene una política propia del motor (sin modo nativo), la arista del offset compara el miembro con esa política, como hacía `Focus` (`offsetMemberComparators`);
+  - rojo: 10 pruebas en Debug y Release (`KeyPathProjectionTests` y cuatro de `OffsetWriteTests`, antes una incidencia conocida); verde después.
+- **Verificación:**
+  - sonda `OP` del motor igual al nativo en `kpRead`, `kpNestedRead`, `kpChainRead`, `dynRead`, `semCounters`, `semInRuleApply`, `semRuleSource`, `semStates`, `semMixed` y `states`;
+  - suites del motor sin paralelismo (antes del cambio 3): Debug 1197 y Release 1196 pruebas, sin fallos, 5 incidencias conocidas (antes 8); `Performance|Depth` 52/52; matrices solo `ver33:5`; LP 35/35. El fuzzer se detuvo a medias por indicación del usuario.
+- **Cambio 3 (crear sin subgrafo actual):**
+  - nativo: `create_offset_attribute` (15.8.3 C `0x1b1a6d07c`) lee el subgrafo actual del hilo después del atajo del offset 0 y se detiene si no hay (`.cold.1`); en el cuerpo de una regla no hay uno propio;
+  - arreglo: la misma comprobación en `makeTypedOffsetAttribute`;
+  - rojo: 3 pruebas de salida en Debug y Release; verde: las 14 suites que crean offsets (174 pruebas) en Debug y Release. Cinco sitios en cuatro archivos de pruebas unitarias que creaban offsets con la API del motor fuera de un subgrafo los crean ahora con `withCurrent(rootSubgraph)`;
+  - sonda `OP`: `kpNoSubgraph`, `uoNoSubgraph` y `semInRule` se detienen en el mismo punto que el nativo (el motor sale con 133 y el nativo con 134).
+- **Límites:**
+  - no se ejecutaron las suites de SwiftUICore ni SwiftUI: `GraphValue` proyecta con `[keyPath:]` y su efecto queda sin verificar. SwiftUICore crea las vistas bajo `GraphHost.inScope`, que fija el subgrafo actual; no se comprobó que todas las proyecciones pasen por ahí;
+  - tras el cambio 3 no se repitieron las suites completas, las matrices, el LP ni el fuzzer (indicación del usuario: solo pruebas mínimas);
+  - sigue abierto: escribir un offset creado fuera del subgrafo de su origen.
+
 ## 14. Estado integrado posterior a las fases #6, #12, #18 y comparación — 2026-12-03
 
 Esta sección fija el estado vigente del código después de integrar los cambios de §11–§13. Las cifras de las fases anteriores siguen siendo válidas para sus cortes históricos; no deben leerse como estado de Git actual.

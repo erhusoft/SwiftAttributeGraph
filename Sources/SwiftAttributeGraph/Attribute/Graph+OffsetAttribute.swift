@@ -133,6 +133,12 @@ extension Graph {
             return Attribute<Member>(id: source.id)
         }
 
+        // Native `create_offset_attribute` reads the current subgraph of the thread after the shortcut and stops when there is none
+        // (`.cold.1`; `kpNoSubgraph`, `uoNoSubgraph`). A rule body has none of its own: it keeps whatever was current where the read came from
+        // (`semCurrentInRule`, `semInRule`).
+        let current = ThreadLocalSubgraph.get()
+        precondition(current != 0 && current != ThreadLocalSubgraph.cleared, "attempting to create attribute with no subgraph")
+
         let baseOffset = accumulatedOffset(of: source.id)
         let (totalOffset, offsetOverflow) = baseOffset.addingReportingOverflow(offset)
         precondition(!offsetOverflow && totalOffset < 0x3fff_ffff,
@@ -148,7 +154,7 @@ extension Graph {
         precondition(!endOverflow && end <= containerSize,
                      "invalid size for indirect attribute: \(end) vs \(containerSize)")
 
-        return allocateOffsetIndirect(
+        let made: Attribute<Member> = allocateOffsetIndirect(
             source: source.id,
             totalOffset: totalOffset,
             size: memberSize,
@@ -162,6 +168,24 @@ extension Graph {
                 }
             }
         )
+        registerMemberComparison(of: made, at: totalOffset, as: Member.self)
+        return made
+    }
+
+    /// For an offset whose terminal source has a policy of the engine's own (``ValuePolicy/viewValue`` and the rest, which have no native
+    /// mode), registers the comparison its reader edges use: the `Member` at `offset` in the old and new value of the source, compared with
+    /// that same policy. Native has no such policy, so nothing to match; it keeps what a `Focus` rule of the member under the policy did,
+    /// where the layout path would compare bytes (``NodeType/rangeEqual(_:_:offset:size:)``). A source with a native mode uses the layout.
+    func registerMemberComparison<Member>(of offsetAttribute: Attribute<Member>, at offset: Int, as _: Member.Type) {
+        guard let terminal = resolveTerminalLiveNode(offsetAttribute.id), let policy = table.box(at: terminal).valuePolicy else { return }
+        if case .comparison = policy { return }
+        let type = comparators.nodeType(policy, for: Member.self)
+        offsetMemberComparators[offsetAttribute.id.index] = { old, new in
+            func member<S>(_ value: S) -> Member {
+                withUnsafePointer(to: value) { UnsafeRawPointer($0).advanced(by: offset).assumingMemoryBound(to: Member.self).pointee }
+            }
+            return type.isEqual(_openExistential(old, do: member), _openExistential(new, do: member))
+        }
     }
 
     private func allocateOffsetIndirect<Member>(

@@ -198,10 +198,14 @@ import Testing
         }
     }
 
+    /// Native stops a write during an update only when the written node has a reader (or is on the update stack): an input that nothing
+    /// reads is written (`WriteDuringUpdateTests`). Here another rule reads the target first.
     @Test func aRuleThatWritesStopsTheProgram() async {
         await #expect(processExitsWith: .failure) {
             let graph = Graph()
             let target = graph.makeInput(0)
+            let reader = graph.makeRule { target.value }
+            _ = graph.value(of: reader)
             let output = graph.makeRule { graph.setValue(1, for: target); return 0 }
             _ = graph.value(of: output)
         }

@@ -15,7 +15,7 @@ import Testing
         let a = graph.makeInput(10), tick = graph.makeInput(0)
         let r = graph.makeStatefulRule { (c: inout RuleContext<Int>) in _ = graph.value(of: tick); c.value = 1 }
         _ = graph.value(of: r)
-        let x = reader == "direct" ? r : reader == "indirect" ? graph.makeIndirect(r) : r.unsafeOffset(at: 0, as: Int.self)
+        let x = reader == "direct" ? r : reader == "indirect" ? graph.makeIndirect(r) : graph.withCurrent(graph.rootSubgraph) { r.unsafeOffset(at: 0, as: Int.self) }
         let w = WeakAttribute(a), empty = WeakAttribute<Int>(), o = OptionalAttribute(a), none = OptionalAttribute<Int>()
         let result: String
         if any {
@@ -120,7 +120,7 @@ import Testing
                 let graph = Graph()
                 let a = graph.makeInput(10)
                 let r = graph.makeRule { 1 }
-                let x = r.unsafeOffset(at: 0, as: Int.self)
+                let x = graph.withCurrent(graph.rootSubgraph) { r.unsafeOffset(at: 0, as: Int.self) }
                 let t = graph.makeRule { AnyRuleContext(attribute: x.identifier)[a] }
                 _ = graph.value(of: t)
             }

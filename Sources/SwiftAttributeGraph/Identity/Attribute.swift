@@ -17,8 +17,11 @@ public struct Attribute<Value>: Hashable, Sendable {
     @inlinable public init(_ attribute: Attribute<Value>) { self = attribute }
 
     /// The value of the attribute read from the graph whose rule is running on this thread (for `@Attribute` property
-    /// wrapper usage inside a ``Rule`` or ``StatefulRule``).
-    @inlinable public var wrappedValue: Value { value }
+    /// wrapper usage inside a ``Rule`` or ``StatefulRule``). Setting it sets ``value`` (native 15.8.3, `0x1b1a75aec`).
+    @inlinable public var wrappedValue: Value {
+        get { value }
+        nonmutating set { value = newValue }
+    }
 
     /// The attribute handle itself (`$property` when used as `@Attribute`).
     @inlinable public var projectedValue: Attribute<Value> {
@@ -26,14 +29,20 @@ public struct Attribute<Value>: Hashable, Sendable {
         set { self = newValue }
     }
 
-    /// Projects a field of `Value` into a ``Focus`` child attribute in the graph whose rule is running on this thread.
+    /// Projects a member of `Value`, as ``subscript(keyPath:)``.
     public subscript<Member>(dynamicMember keyPath: KeyPath<Value, Member>) -> Attribute<Member> {
         self[keyPath: keyPath]
     }
 
-    /// Projects a field of `Value` into a ``Focus`` child attribute in the graph whose rule is running on this thread,
-    /// or in the owning graph if called outside a running rule.
+    /// Projects a member of `Value`. A key path to a stored property, whose offset `MemoryLayout` gives (also `\.self`, a nested path or
+    /// a chain), is an offset attribute (``unsafeOffset(at:as:)``), made in the current subgraph and stopping the program when there is none; any other, such as a computed property, a ``Focus`` rule in the graph
+    /// whose rule is running on this thread, or in the owning graph if called outside a running rule. Measured on macOS 15.8.3: the native
+    /// identifier of the first is an offset (`kind=1`) and of the second a direct attribute; the offset adds no node and reports the
+    /// state of its source (COVERAGE #22; `KeyPathProjectionTests`).
     public subscript<Member>(keyPath keyPath: KeyPath<Value, Member>) -> Attribute<Member> {
+        if let offset = MemoryLayout<Value>.offset(of: keyPath) {
+            return unsafeOffset(at: offset, as: Member.self)
+        }
         if let graph = ThreadLocalGraph.current() {
             return graph.makeFocus(self, keyPath: keyPath)
         }

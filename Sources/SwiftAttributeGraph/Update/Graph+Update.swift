@@ -660,17 +660,39 @@ extension Graph {
     @usableFromInline
     func beginWrite(_ id: AttributeID) -> NodeBox? {
         assertOwnThread()
-        precondition(evaluatingNode == Graph.noNode, "setting value during update: \(id.rawValue)")
         precondition(table.isLive(id), "setValue(_:for:): the attribute is dead (its subgraph was invalidated)")
         let index = Int(id.index)
-        if table.state[index] & NodeState.indirect != 0 || hasPartialEdgeComparison { return nil }
+        // `AGGraphSetValue` stops on a non-direct identifier before `value_set` runs (``setValueSlowly(_:for:)``).
+        if table.state[index] & NodeState.indirect != 0 { return nil }
         // Native `value_set` stops when the attribute has at least one input edge and already has a value (`can only set initial value of computed
         // attributes`, decompiled 15.8.3; `ver14b3b`, matrix A of the oracle). So an input that was given an edge cannot be written, a rule
         // that has not run can (it keeps running on its next read), and a rule that read something cannot. An indirect attribute keeps an edge to
         // its source and is written through it.
         precondition(table.inputs[index].isEmpty || table.state[index] & NodeState.hasValue == 0,
                      "setValue(_:for:): can only set initial value of computed attributes")
+        // Then, during an update of this graph, its `.cold.1` stops only when the node has an output edge or is on the update stack (15.8.3
+        // `0x1b1a7e254`: `+0x14 > 0x1f`, or bits `0xc0` of `+0`). Any other write goes through (`WriteDuringUpdateTests`).
+        if evaluatingNode != Graph.noNode {
+            precondition(!hasNativeOutputEdge(UInt32(index)) && table.state[index] & NodeState.evaluating == 0,
+                         "setting value during update: \(id.rawValue)")
+        }
+        if hasPartialEdgeComparison { return nil }
         return table.box(at: id.index)
+    }
+
+    /// Whether `node` has an output edge as native counts them. An offset attribute is an indirect node here, with an edge from its
+    /// source, but natively it adds none (`add_indirect_attribute` adds an input dependency only for a mutable indirect, 15.7.9 C
+    /// `0x18a8784b4`), and a rule that reads it has its edge on the source. So an offset among the outputs counts by its own outputs,
+    /// walked with an explicit stack (`OffsetWriteTests`).
+    func hasNativeOutputEdge(_ node: UInt32) -> Bool {
+        var pending = [node]
+        while let next = pending.popLast() {
+            for output in table.outputs[Int(next)] {
+                guard table.state[Int(output)] & NodeState.indirect != 0, offsetIndirects[output] != nil else { return true }
+                pending.append(output)
+            }
+        }
+        return false
     }
 
     /// What a write that changed the value of input `node` does after storing it: bumps the versions, marks the readers
@@ -678,9 +700,12 @@ extension Graph {
     @usableFromInline
     func endWrite(_ node: UInt32) {
         let index = Int(node)
+        let isFirstValue = table.state[index] & NodeState.hasValue == 0
         markFirstValue(of: index)
-        // A rule that was given its initial value still runs on its next read, and its result replaces that value (matrix A: `ecDst=1`).
-        if table.state[index] & NodeState.isRule != 0 { table.state[index] |= NodeState.dirty | NodeState.pending }
+        // Native `value_set_internal` never touches the dirty bits of the node it writes (15.8.3, `0x1b1a54b5c`…): a rule that never ran
+        // keeps them, so it still runs on its next read and its result replaces the written value (matrix A: `ecDst=1`), while a rule that
+        // already ran keeps the written value until it is dirtied again (`RuleWriteTests`). `markFirstValue` cleared them on a first value.
+        if isFirstValue && table.state[index] & NodeState.isRule != 0 { table.state[index] |= NodeState.dirty | NodeState.pending }
         globalVersion &+= 1
         changeCount &+= 1
         table.versions[index] &+= 1

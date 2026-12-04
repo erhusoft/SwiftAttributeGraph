@@ -1,11 +1,15 @@
-# Graph Engine Status (updated 2026-12-01)
+# Graph Engine Status (updated 2026-12-03)
 
-Current status of the `AttributeGraph/` repository. This header takes precedence over the historical snapshots below.
+The latest integrated code covered here is `a2737f2`, with the documentation update in `e22d21b`. The dated notes below record earlier revisions. See [COVERAGE.md](COVERAGE.md) and [§14 of the audit](AUDITORIA-INTEGRAL-PARIDAD-2026-12-02.md) for the verification record and remaining limits.
 
-## GPT update — `Attribute(value:)` comparison policy, 2026-12-01
+- `95717af` matches the deterministic first cold write for mode 3. The native background queue can extend the cold window, producing differences only in the evaluation counter in the recorded `VALUES` runs.
+- `a2737f2` counts edge-vector space on pages (#12), reuses recycled cache nodes (#6), and uses native body and value sizes for the measured types (#18). It also integrates the measured comparison-cache keys, rule comparison modes and explicit prefetch. Three spare-bit enum layouts remain known issues.
+- The recorded campaigns found zero differences in `CACHED` and `ALL`. The measured 80-operation `DEFAULT` seeds 4863 and 6786 also match. The final audit records 1107 Debug tests and 1106 Release tests with no failures and five known issues. The last fuzzer run predates explicit prefetch and does not invoke it.
+
+## Historical GPT update — `Attribute(value:)` comparison policy, 2026-12-01
 
 - **Merged branch:** work from `gpt/continuacion` was fast-forwarded to `master`. The latest engine commit is `8269a28` (`fix(compare): match native cold-to-warm value comparison`); `master` is 11 commits ahead of `origin/master`. Nothing was pushed.
-- **Current policy:** `Attribute(value:)` uses `.equatableAlways`, matching native `External<T>` mode `0x103`. The engine does not yet reproduce the native asynchronous transition from byte comparison while cold to `Equatable.==` once the descriptor is ready.
+- **Policy at this revision:** `Attribute(value:)` uses `.equatableAlways`, matching native `External<T>` mode `0x103`. The engine does not yet reproduce the native asynchronous transition from byte comparison while cold to `Equatable.==` once the descriptor is ready.
 - **Regression test:** `AppleCreationAPITests.aValueAttributeUsesEquatableAlwaysForWrites` verifies that writing `-0.0` over `0.0` leaves the version and stored value unchanged. It failed before the change and passed afterward.
 - **Tests on the updated checkout:** focused `AppleCreationAPITests`, `EquatableAlwaysTests`, and `CompareValuesTests` passed **26/26 in Debug and Release**. The full suite passed **900/900 in Debug**. The full Release suite hit two timing thresholds under load; isolated reruns of `IndirectRedirectPerformanceTests`, `MultiThreadContextPerformanceTests`, and `HotReadPerformanceTests` passed **4/4**.
 - **`VALUES` fuzzer (evidence from a temporary copy with the same change; not rebuilt from this checkout):** across 10,000 cases there were **0 differences** from native with `AG_ASYNC_LAYOUTS=0` in Debug and Release. Against native with normal asynchronous behavior (`FUZZ_COUNT=1`), there were **177 differences per configuration**, all counter-only (`ec-only`); there were no value, structure, or termination differences. The differing seed IDs were not recorded in the summary, so the table must be regenerated and saved from `master`.

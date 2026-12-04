@@ -33,8 +33,10 @@ final class ComparisonLayoutCache: @unchecked Sendable {
     }()
 
     /// Returns readiness of the layout of `type` in `mode`, modeling asynchronous construction as a deterministic cold miss followed
-    /// by a warm lookup. The cache is the process's, as native's: its users are `compareValues` in modes 2 and 3, an input write in
-    /// mode 3, a native rule's output in modes 2 and 3 (``ValueComparator``) and ``__AGPrefetchCompareValues(_:_:_:)``.
+    /// by a warm lookup. The cache is the process's, as native's: its users are ``ComparisonLayout/fetch(_:lowByte:synchronously:)``
+    /// for `compareValues`, an input write in mode 3, a native rule's output in its mode (``ValueComparator``),
+    /// ``__AGPrefetchCompareValues(_:_:_:)`` and the indirect payloads and dynamic types met while comparing; and the fields of a layout
+    /// being built, which it warms at once.
     func fetch(_ type: Any.Type, mode: ComparisonMode, synchronously: Bool) -> Bool {
         fetch(type, lowByte: mode.rawValue, synchronously: synchronously)
     }

@@ -26,10 +26,11 @@ extension ValuePolicy {
     /// `0x80000100 | flags & 3`. Measured on macOS 15.8.3 (`Results/LayoutCacheKey-2026-12-03/out4`, `RuleComparisonModeTests`):
     /// - mode 3 compares the first output of the type in the process by its bytes and later ones with `==`, sharing the layout entry
     ///   of inputs and `compareValues` (``ValueComparator`` installs the cold first request for `.comparison(.equatableAlways)`);
-    /// - modes 0 and 1 compare bytes, so a rebuilt array always changes.
-    /// The default mode 2 keeps ``viewValue``: it is mode 2 once its layout is ready; its cold first request is not modeled.
+    /// - mode 2, the default, has its own entry and cold first request (`ModeTwoColdLayoutTests`);
+    /// - modes 0 and 1 compare bytes for a rebuilt array, so it always changes; mode 1 compares what an existential or an `indirect`
+    ///   case holds, and also has a cold first request (`FieldLayoutComparisonTests`).
     public static func ruleOutput(_ mode: ComparisonMode) -> ValuePolicy {
-        mode == .equatableUnlessPOD ? .viewValue : .comparison(mode)
+        .comparison(mode)
     }
 }
 

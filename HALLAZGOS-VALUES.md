@@ -1,6 +1,6 @@
 # Findings: `VALUES` differences (`Double`) vs. native
 
-Status: **investigation in progress**. No code change has been integrated. `gpt/continuacion` was unchanged at the time of these findings.
+This report preserves the original investigation and follow-up experiments. The deterministic first cold write was integrated in `95717af`. The native asynchronous publication window still produces counter-only differences. For the latest evidence on input writes and the comparison changes in `a2737f2`, see [§§11, 13 and 14 of the audit](AUDITORIA-INTEGRAL-PARIDAD-2026-12-02.md).
 
 ## 1. Classification of the 173 differing VALUES seeds
 

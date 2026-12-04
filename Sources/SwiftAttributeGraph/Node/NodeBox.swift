@@ -52,6 +52,13 @@
     /// Returns the boxed value as `Any?` if available.
     func boxedValue() -> Any? { nil }
 
+    /// Whether the range `[offset, offset + size)` of two values this node held counts as equal for the edge of a reader of an offset
+    /// (``NodeType/rangeEqual(_:_:offset:size:)``). A node with no value of its own never has one: changed.
+    func rangeEqual(_ old: Any, _ new: Any, offset: Int, size: Int) -> Bool { false }
+
+    /// The comparison policy of the value the node holds; `nil` for a node with no value of its own.
+    var valuePolicy: ValuePolicy? { nil }
+
     /// Hands the stored body of a rule that is a typed ``Rule`` or ``StatefulRule`` to `visitor`, with its real type
     /// (`AnyAttribute.visitBody` in native AttributeGraph). A node without a typed body, such as an input or a rule given
     /// as a closure, visits nothing.
@@ -68,6 +75,11 @@
 /// A box holding a value of a known type.
 @usableFromInline class TypedNode<Value>: NodeBox {
     override func boxedValue() -> Any? { value }
+    override func rangeEqual(_ old: Any, _ new: Any, offset: Int, size: Int) -> Bool {
+        guard let old = old as? Value, let new = new as? Value else { return false }
+        return type.rangeEqual(old, new, offset: offset, size: size)
+    }
+    override var valuePolicy: ValuePolicy? { type.policy }
     override func adoptValue(of old: NodeBox) {
         if let old = old as? TypedNode<Value> { value = old.value }
     }

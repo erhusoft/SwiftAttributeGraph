@@ -18,7 +18,7 @@ enum ValueComparator {
 
         /// The node descriptor of `Value` under `policy`, created on first use. Its first comparison asks the layout cache for the
         /// entry of `coldMode` (``ValueComparator/fetchLayoutOnFirstWrite(of:mode:then:)``); the policy `.comparison(.equatableAlways)`
-        /// asks for mode 3 without being told. A native rule output in mode 2 passes it (``Graph/ruleOutputType(_:for:)``); the
+        /// asks for mode 3 without being told. A native rule output passes its mode (``Graph/ruleOutputType(_:for:)``); the
         /// engine's own policies have no native counterpart and stay warm.
         mutating func nodeType<Value>(_ policy: ValuePolicy, coldMode: ComparisonMode? = nil, for type: Value.Type) -> NodeType<Value> {
             let key = Key(type: ObjectIdentifier(Value.self), policy: policy, coldMode: coldMode)
@@ -28,7 +28,7 @@ enum ValueComparator {
                 found = existing
             } else {
                 let isEqual = ValueComparator.make(policy, for: Value.self)
-                let type = NodeType(isEqual: isEqual)
+                let type = NodeType(isEqual: isEqual, policy: policy)
                 if let mode = coldMode ?? (policy == .comparison(.equatableAlways) ? .equatableAlways : nil) {
                     ValueComparator.fetchLayoutOnFirstWrite(of: type, mode: mode, then: isEqual)
                 }
@@ -45,15 +45,17 @@ enum ValueComparator {
         switch policy {
         case .alwaysDifferent:
             return { _, _ in false }
-        case .bits, .comparison(.bitwise), .comparison(.indirect):
+        case .bits, .comparison(.bitwise):
             return { bitwiseEqual($0, $1) }
+        case .comparison(.indirect):
+            return ComparisonLayout.comparator(for: Value.self, mode: ComparisonMode.indirect.rawValue)
         case .comparison(.equatableUnlessPOD):
             if TypeLayout.isPOD(Value.self) { return planned(Value.self, mode: .view) }
             if let equal = equatableComparator(Value.self) { return equal }
-            return { bitwiseEqual($0, $1) }
+            return ComparisonLayout.comparator(for: Value.self, mode: ComparisonMode.equatableUnlessPOD.rawValue)
         case .comparison(.equatableAlways):
             if let equal = equatableComparator(Value.self) { return equal }
-            return { bitwiseEqual($0, $1) }
+            return ComparisonLayout.comparator(for: Value.self, mode: ComparisonMode.equatableAlways.rawValue)
         case .viewValue:
             return planned(Value.self, mode: .view)
         case .stateWrite:
@@ -64,23 +66,35 @@ enum ValueComparator {
         }
     }
 
-    /// Modes 2 and 3 as native `value_set_internal` (`0x1b1a54bb4`) and `_AGGraphSetOutputValue` (`0x1b1a6e26c`) apply them to a
+    /// Modes 1, 2 and 3 as native `value_set_internal` (`0x1b1a54bb4`) and `_AGGraphSetOutputValue` (`0x1b1a6e26c`) apply them to a
     /// stored value: the comparison needs the type's layout descriptor in `mode`, and the first request of the entry (type, mode) in the
     /// process misses. `TypeDescriptorCache::fetch` (`0x1b1a62c90`) then records
     /// the type as pending, queues its construction on a background queue (`drain_queue`, `0x1b1a64164`) and returns no descriptor,
-    /// so `LayoutDescriptor::compare` (`0x1b1a60dfc`) compares the bytes; once the descriptor is published, mode 3 uses `==`.
+    /// so `LayoutDescriptor::compare` (`0x1b1a60dfc`) compares the bytes; once the descriptor is published, mode 3 uses `==` or the
+    /// layout (``ComparisonLayout``). The miss builds the layout too, as the background queue would, so its fields' entries are warm.
     /// Native publishes it whenever the background queue runs; the engine publishes it right after the miss, the earliest native can,
     /// so only the write that misses compares bytes (``ComparisonLayoutCache``; `ColdLayoutWriteTests`, `ModeTwoColdLayoutTests`).
     ///
     /// The node type's first comparison asks the cache and then puts `isEqual` in its place, as native keeps the descriptor in the
     /// attribute type (`+0x30`) and does not ask again: later writes call `isEqual` directly, with no check. A comparison that
     /// stayed in place to test a flag cost about 7 ns on every write in Release (34 → 41 ns for an equal `Double`) [O].
+    ///
+    /// The write that misses leaves ``NodeType/layoutPending`` set until the next comparison, so the edges of readers of offsets compared
+    /// in that write compare bytes, as native's still find no layout (`OffsetEdgeComparisonTests`).
     static func fetchLayoutOnFirstWrite<Value>(of type: NodeType<Value>, mode: ComparisonMode,
                                                then isEqual: @escaping (Value, Value) -> Bool) {
         type.isEqual = { [unowned type] left, right in
+            guard case .ready = ComparisonLayout.fetch(Value.self, lowByte: mode.rawValue, synchronously: false) else {
+                type.layoutPending = true
+                type.isEqual = { [unowned type] left, right in
+                    type.layoutPending = false
+                    type.isEqual = isEqual
+                    return isEqual(left, right)
+                }
+                return bitwiseEqual(left, right)
+            }
             type.isEqual = isEqual
-            if ComparisonLayoutCache.shared.fetch(Value.self, mode: mode, synchronously: false) { return isEqual(left, right) }
-            return bitwiseEqual(left, right)
+            return isEqual(left, right)
         }
     }
 

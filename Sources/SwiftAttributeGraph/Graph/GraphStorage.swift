@@ -42,6 +42,8 @@ final class GraphStorage {
     /// The `(accumulated offset, size)` range of the indirect nodes that stated a size (`createIndirect(size:)`), which are not offset attributes.
     @exclusivity(unchecked) var indirectRanges: [UInt32: (offset: Int, size: Int)] = [:]
     @exclusivity(unchecked) var offsetFieldReaders: [UInt32: () -> Any] = [:]
+    /// The comparison of the member an offset projects, for an offset whose source has a policy of the engine's own (no native mode).
+    @exclusivity(unchecked) var offsetMemberComparators: [UInt32: (Any, Any) -> Bool] = [:]
     @exclusivity(unchecked) var indirectsWithOffsetInChain: Set<UInt32> = []
     @exclusivity(unchecked) var isInvalidating = false
     @exclusivity(unchecked) var deferringSubgraphInvalidationDepth = 0

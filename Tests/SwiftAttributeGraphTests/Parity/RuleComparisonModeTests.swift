@@ -5,7 +5,8 @@ import Testing
 /// The comparison mode a rule declares (`_AttributeBody.comparisonMode`) decides how its output is compared. Native puts it in the
 /// attribute type's flags, and `_AGGraphSetOutputValue` (`0x1b1a6e26c`) compares each new output with options `0x80000100 | flags & 3`:
 /// in mode 3 it asks the layout cache for the entry (type, 3) that inputs and `compareValues` share, so the first comparison of the type
-/// in the process is by bytes and later ones use `==`; modes 0 and 1 compare bytes.
+/// in the process is by bytes and later ones use `==`; modes 0 and 1 compare the types here by bytes (mode 1 compares what an existential
+/// or an `indirect` case holds: `FieldLayoutComparisonTests`).
 ///
 /// Native lines measured on macOS 15.8.3 (Debug and Release, 5 of 5 fresh processes, 100 ms between steps) in
 /// `tools/GraphContinuationProbe/Results/LayoutCacheKey-2026-12-03/out4` (cells `dbl n3,r3,r3`, `dbl n3,r3,w3`, `dbl w3,n3,r3`,

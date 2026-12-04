@@ -169,8 +169,8 @@ import Testing
         let ruleA = g.makeRule { g.value(of: a) }
         let src: Attribute<Int>
         switch kind {
-        case "offIn", "offOut": src = p.unsafeOffset(at: 8, as: Int.self)
-        case "off0In", "off0Out": src = p.unsafeOffset(at: 0, as: Int.self)
+        case "offIn", "offOut": src = g.withCurrent(g.rootSubgraph) { p.unsafeOffset(at: 8, as: Int.self) }
+        case "off0In", "off0Out": src = g.withCurrent(g.rootSubgraph) { p.unsafeOffset(at: 0, as: Int.self) }
         case "fieldIn", "fieldOut": src = g.makeOffsetFieldAttribute(of: p, keyPath: \Pair.y)
         case "indSrc", "indRedirect", "indRedirectSame": src = Attribute<Int>(identifier: indirect.identifier)
         case "invalidate": src = ruleA
