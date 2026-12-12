@@ -1,5 +1,7 @@
 # SwiftAttributeGraph
 
+English: [README.en.md](README.en.md)
+
 **La fase prototipo de este motor está cerrada.** El motor oficial a partir de ahora es **AtomicGraph**, que se porta a C++ y Rust. Este repositorio ya no contiene el código del motor: solo lo que sirve de referencia y de demostración.
 
 ## Qué hay aquí
